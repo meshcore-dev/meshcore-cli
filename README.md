@@ -135,7 +135,7 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     change_path &lt;ct&gt; &lt;pth&gt; : change the path to a contact           cp
     change_flags &lt;ct&gt; &lt;f&gt;  : change contact flags (tel_l|tel_a|star)cf
     req_telemetry &lt;ct&gt;     : prints telemetry data as json          rt
-    sub_telemetry          : subscribes to push telemetry           st
+    sub_telemetry          : subscribes to push telemetry
     req_mma &lt;ct&gt;           : requests min/max/avg for a sensor      rm
     req_acl &lt;ct&gt;           : requests access control list for sensor
     pending_contacts       : show pending contacts

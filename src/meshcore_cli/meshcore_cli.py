@@ -1913,7 +1913,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             return True
 
         cmds = line.split(" ")
-        if cmds[0] == "st" or cmds[0] == "sub_telemetry":
+        if cmds[0] == "sub_telemetry":
             args = [cmds[0], contact['adv_name'], cmds[1], cmds[2]]
             await process_cmds(mc, args, json_output=json_output, sink=sink)
             return True
@@ -3740,7 +3740,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                             "lpp": res,
                         }, indent = 4) + end
 
-            case "sub_telemetry"|"st" :
+            case "sub_telemetry" :
                 argnum = 3
                 await mc.ensure_contacts()
                 contact = await get_contact_from_arg(mc, cmds[1])
@@ -4745,7 +4745,7 @@ def command_help():
     change_flags <ct> <f>  : change contact flags (tel_l|tel_a|star)cf
     req_acl <ct>           : requests access control list for node  ra
     req_telemetry <ct>     : prints telemetry data as json          rt
-    sub_telemetry c d md   : subscribe to pushed telemetry          st
+    sub_telemetry c d md   : subscribe to pushed telemetry
     req_regions <ct>       : prints regions from repeater           rr
     req_owner <ct>         : prints owner for a repeater            ro
     req_clock <ct>         : prints repeater timestamp (for sync)
