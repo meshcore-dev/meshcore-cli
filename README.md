@@ -93,7 +93,7 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     alias &lt;key&gt; &lt;cmd&gt;      : create an alias for key, see ?alias
     aliases                : list all aliases
     aliases_load           : load aliases from a file
-    handler_attach &lt;d&gt; &lt;c&gt; : attach c as a handler for d (rxlog|msgs)
+    handler_attach &lt;d&gt; &lt;c&gt; : attach c as a handler for d (rxlog|msgs|chan_data|telemetry)
     handler_detach &lt;n&gt;     : detach an handler (from its handle n)
   Messaging
     msg &lt;name&gt; &lt;msg&gt;       : send message to node by name           m  {
@@ -135,6 +135,7 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     change_path &lt;ct&gt; &lt;pth&gt; : change the path to a contact           cp
     change_flags &lt;ct&gt; &lt;f&gt;  : change contact flags (tel_l|tel_a|star)cf
     req_telemetry &lt;ct&gt;     : prints telemetry data as json          rt
+    sub_telemetry          : subscribes to push telemetry           st
     req_mma &lt;ct&gt;           : requests min/max/avg for a sensor      rm
     req_acl &lt;ct&gt;           : requests access control list for sensor
     pending_contacts       : show pending contacts
@@ -220,7 +221,7 @@ Aliases can be saved using a redirection `> filename aliases` and loaded from a 
 
 #### Handlers
 
-Shell processes can be attached to `rxlog` or `msgs` using `handler_attach` and `handler_detach` commands.
+Shell processes can be attached to `rxlog`, `msgs`, `chan_data` or `telemetry` using `handler_attach` and `handler_detach` commands.
 
 For instance:
 ```

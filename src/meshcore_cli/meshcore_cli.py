@@ -118,6 +118,7 @@ HANDLERS = { # dicts that will be indexed by numbers
     "rxlog" : {},
     "msgs" : {},
     "chan_data" : {},
+    "telemetry" : {},
 }
 LAST_HANDLER_ID = 0
 HANDLER_QUEUE_SIZE = 100
@@ -523,6 +524,9 @@ handle_log_rx.advert_echoes = False
 handle_log_rx.mc = None
 handle_log_rx.echo_unk_chans=False
 
+async def handle_telemetry(event):
+    enqueue_handler_event("telemetry", event.payload)
+
 async def handle_advert(event):
     if not handle_advert.print_adverts:
         return
@@ -745,7 +749,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "aliases" : None,
         "aliases_load" : None,
         "alias" : None,
-        "handler_attach": {"rxlog":None, "msgs":None, "chan_data":None},
+        "handler_attach": {"rxlog":None, "msgs":None, "chan_data":None, "telemetry":None},
         "handler_detach": None,
         "handlers": None,
         "login" : contact_list,
@@ -754,6 +758,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "req_neighbours": contact_list,
         "logout" : contact_list,
         "req_telemetry" : contact_list,
+        "sub_telemetry" : contact_list,
         "req_binary" : contact_list,
         "req_mma" : contact_list,
         "req_owner" : contact_list,
@@ -944,6 +949,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "change_flags" : None,
         "reset_advert_time" : None,
         "req_telemetry" : None,
+        "sub_telemetry" : None,
         "req_binary" : None,
         "forget_password" : None,
     }
@@ -1903,6 +1909,12 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             if cmds[0] == "msg":
                 text = strip_outer_quotes(text)
             args = [cmds[0], contact['adv_name'], text]
+            await process_cmds(mc, args, json_output=json_output, sink=sink)
+            return True
+
+        cmds = line.split(" ")
+        if cmds[0] == "st" or cmds[0] == "sub_telemetry":
+            args = [cmds[0], contact['adv_name'], cmds[1], cmds[2]]
             await process_cmds(mc, args, json_output=json_output, sink=sink)
             return True
 
@@ -3728,6 +3740,38 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                             "lpp": res,
                         }, indent = 4) + end
 
+            case "sub_telemetry"|"st" :
+                argnum = 3
+                await mc.ensure_contacts()
+                contact = await get_contact_from_arg(mc, cmds[1])
+                if contact is None:
+                    if json_output :
+                        output_str += json.dumps({"error" : "unknown contact"})+end
+                    else:
+                        output_str += f"Unknown contact {cmds[1]}{end}"
+                else:
+                    duration = int(cmds[2])
+                    if cmds[3].startswith('[') or cmds[3].startswith('{'): # json
+                        min_deltas = json.loads(cmds[3])
+                    else: # custom formating: chan:type:value,
+                        min_deltas = []
+                        for d in cmds[3].split(","):
+                            fields = d.split(":")
+                            if len(fields) < 3:
+                                raise(ValueError(f"incorrect encoding for min_delta: {d}"))
+                            try:
+                                lpp_type = int(fields[1])
+                            except ValueError:
+                                lpp_type = fields[1]
+                            min_deltas.append({
+                                "channel": int(fields[0]),
+                                "type": lpp_type,
+                                "value": float(fields[2]),
+                            })
+                    timeout = 0 if not "timeout" in contact else contact["timeout"]
+                    res = await mc.commands.telemetry_subscribe(contact, duration, min_deltas, timeout=timeout)
+                    output_str += str(res) + end
+
             case "req_status"|"rs" :
                 argnum = 1
                 contact = await get_contact_from_arg(mc, cmds[1])
@@ -4502,7 +4546,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 process = None
 
                 try:
-                    if not htype in ["msgs", "rxlog", "chan_data"]:
+                    if not htype in ["msgs", "rxlog", "chan_data", "telemetry"]:
                         raise ValueError (f"Unknown handler type {htype}")
                     process = await asyncio.create_subprocess_exec(
                         *shlex.split(cmd, posix=True),
@@ -4540,7 +4584,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
             case "handler_detach":
                 argnum = 1
                 nb = int(cmds[1])
-                handlers = HANDLERS["msgs"]|HANDLERS["rxlog"]|HANDLERS["chan_data"]
+                handlers = HANDLERS["msgs"]|HANDLERS["rxlog"]|HANDLERS["chan_data"]|HANDLERS["telemetry"]
                 handler = handlers[nb]
                 handler["closed"] = True
                 for task_name in ("writer_task", "output_task"):
@@ -4650,7 +4694,7 @@ def command_help():
     alias <key> <cmd>      : create an alias for key, see ?alias
     aliases                : list all aliases
     aliases_load           : load aliases from a file
-    handler_attach <d> <c> : attach c as a handler for d (rxlog|msgs)
+    handler_attach <d> <c> : attach c as a handler for d
     handler_detach <n>     : detach an handler (from its handle n)
   Messaging
     msg <name> <msg>       : send message to node by name           m  {
@@ -4696,6 +4740,7 @@ def command_help():
     change_flags <ct> <f>  : change contact flags (tel_l|tel_a|star)cf
     req_acl <ct>           : requests access control list for node  ra
     req_telemetry <ct>     : prints telemetry data as json          rt
+    sub_telemetry c d md   : subscribe to pushed telemetry          st
     req_regions <ct>       : prints regions from repeater           rr
     req_owner <ct>         : prints owner for a repeater            ro
     req_clock <ct>         : prints repeater timestamp (for sync)
@@ -5063,6 +5108,32 @@ Output format is given as a string with one character by field. Name is always d
     d: distance (in km)
     b: flag bits (as hex)
 Use get/set lc_output_format to get or set default value
+""")
+
+    elif "telemetry" in cmdname :
+        print("""req_telemetry/sub_telemetry: telemetry management in meshcore-cli
+
+There are two ways to deal with telemetry in meshcore:
+
+Pulled telemetry is the historical way. In meshcore-cli this is done by issuing a `req_telemetry` command on a contact. A json structure obtained from lpp encoded value will be returned if you have the rights to access telemetry.
+
+There is also a pushed telemetry way. You have to subscribe to the node for getting the data, which will be pushed to you whenever a change is noticed.
+
+ In meshcore-cli, to subscribe for telemetry you have to issue a `sub_telemetry` command. This commands has three arguments: the contact, the duration of the registration (in seconds by default but can be specified by appending m or h) and the min_deltas structure, which describes the triggers for telemety push. Min_delta can be sent as a json_encoding structure (same as the one issued by req_telemetry) or a compact structure, where each sensor is specified using the chan:lpp_type:delta format (ex: 1:voltage:0.1,1:temperature:0.5 will look for .1 variation in voltage and .5 variation in temperature from channel 1).
+
+ Once you are subscribed, handlers mechanisms can be used to print the value using your own filters. You can subscribe to the telemetry handler by using `handler_attach telemetry <command>`.
+
+""")
+
+    elif "handler" in cmdname :
+        print("""handler_attach/handler_detach/handlers: special handling for incoming data
+
+meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
+
+ * `handler_attach <d> <c>` attaches command `c` to the handler `d` (which can be msgs, rxlog, chan_data or telemetry). It returns an handle number.
+
+ * `handler_detach <n>` detaches handler with number `n`
+ * `handlers` lists current handlers
 """)
 
     else:
@@ -5783,6 +5854,7 @@ async def main(argv):
     mc.subscribe(EventType.PATH_UPDATE, handle_path_update)
     mc.subscribe(EventType.NEW_CONTACT, handle_new_contact)
     mc.subscribe(EventType.RX_LOG_DATA, handle_log_rx)
+    mc.subscribe(EventType.PUSHED_TELEMETRY, handle_telemetry)
 
     mc.auto_update_contacts = True
     mc.set_decrypt_channel_logs(True)
