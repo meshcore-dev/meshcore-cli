@@ -35,7 +35,7 @@ except ImportError:
 from meshcore import MeshCore, EventType, logger
 
 # Version
-VERSION = "v1.6.10"
+VERSION = "v1.6.11"
 
 # default ble address is stored in a config file
 MCCLI_CONFIG_DIR = os.path.expanduser("~/.config/meshcore/")
@@ -3750,7 +3750,12 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     else:
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
-                    duration = int(cmds[2])
+                    if cmds[2].endswith("m"):
+                        duration = int(cmds[2][:-1]) * 60
+                    elif cmds[2].endswith("h"):
+                        duration = int(cmds[2][:-1]) * 3600
+                    else:
+                        duration = int(cmds[2])
                     if cmds[3].startswith('[') or cmds[3].startswith('{'): # json
                         min_deltas = json.loads(cmds[3])
                     else: # custom formating: chan:type:value,
