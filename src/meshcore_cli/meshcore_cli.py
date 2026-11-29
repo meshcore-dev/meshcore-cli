@@ -759,6 +759,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "logout" : contact_list,
         "req_telemetry" : contact_list,
         "sub_telemetry" : contact_list,
+        "unsub_telemetry" : contact_list,
         "req_binary" : contact_list,
         "req_mma" : contact_list,
         "req_owner" : contact_list,
@@ -950,6 +951,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "reset_advert_time" : None,
         "req_telemetry" : None,
         "sub_telemetry" : None,
+        "unsub_telemetry" : None,
         "req_binary" : None,
         "forget_password" : None,
     }
@@ -1804,6 +1806,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             line.startswith("path ") or line == "path" or\
             line.startswith("advert_path") or line == "ap" or line.startswith("ap ") or\
             line.startswith("reset_advert_time") or\
+            line.startswith("unsub_telemetry") or\
             line.startswith("logout") :
         args = [line.split()[0], contact['adv_name']]
         out_str = ""
@@ -3777,6 +3780,21 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     res = await mc.commands.telemetry_subscribe(contact, duration, min_deltas, timeout=timeout)
                     output_str += str(res) + end
 
+            case "unsub_telemetry" :
+                argnum = 1
+                await mc.ensure_contacts()
+                contact = await get_contact_from_arg(mc, cmds[1])
+                if contact is None:
+                    if json_output :
+                        output_str += json.dumps({"error" : "unknown contact"})+end
+                    else:
+                        output_str += f"Unknown contact {cmds[1]}{end}"
+                else:
+                    timeout = 0 if not "timeout" in contact else contact["timeout"]
+                    res = await mc.commands.req_unsubscribe_sync(contact)
+                    output_str += "OK" if res else "ERROR"
+                    output_str += end
+
             case "req_status"|"rs" :
                 argnum = 1
                 contact = await get_contact_from_arg(mc, cmds[1])
@@ -4746,6 +4764,7 @@ def command_help():
     req_acl <ct>           : requests access control list for node  ra
     req_telemetry <ct>     : prints telemetry data as json          rt
     sub_telemetry c d md   : subscribe to pushed telemetry
+    unsub_telemetry c      : unsubscribe to pushed telemetry
     req_regions <ct>       : prints regions from repeater           rr
     req_owner <ct>         : prints owner for a repeater            ro
     req_clock <ct>         : prints repeater timestamp (for sync)
@@ -5116,7 +5135,7 @@ Use get/set lc_output_format to get or set default value
 """)
 
     elif "telemetry" in cmdname :
-        print("""req_telemetry/sub_telemetry: telemetry management in meshcore-cli
+        print("""req_telemetry/sub_telemetry/unsub_telemetry: telemetry management in meshcore-cli
 
 There are two ways to deal with telemetry in meshcore:
 
@@ -5127,6 +5146,8 @@ There is also a pushed telemetry way. You have to subscribe to the node for gett
  In meshcore-cli, to subscribe for telemetry you have to issue a `sub_telemetry` command. This commands has three arguments: the contact, the duration of the registration (in seconds by default but can be specified by appending m or h) and the min_deltas structure, which describes the triggers for telemety push. Min_delta can be sent as a json_encoding structure (same as the one issued by req_telemetry) or a compact structure, where each sensor is specified using the chan:lpp_type:delta format (ex: 1:voltage:0.1,1:temperature:0.5 will look for .1 variation in voltage and .5 variation in temperature from channel 1).
 
  Once you are subscribed, handlers mechanisms can be used to print the value using your own filters. You can subscribe to the telemetry handler by using `handler_attach telemetry <command>`.
+
+ To unsubscribe to pushed telemetry call `unsub_telemetry
 
 """)
 
