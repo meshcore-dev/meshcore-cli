@@ -32,6 +32,13 @@ try:
 except ImportError:
     BLEAK_AVAILABLE = False
 
+try:
+    from zeroconf import ServiceStateChange
+    from zeroconf.asyncio import AsyncZeroconf, AsyncServiceBrowser, AsyncServiceInfo
+    ZEROCONF_AVAILABLE = True
+except ImportError:
+    ZEROCONF_AVAILABLE = False
+
 from meshcore import MeshCore, EventType, logger
 
 # Version
@@ -61,6 +68,9 @@ if os.path.exists(MCCLI_SCOPES_FILE) :
 PAYLOAD_TYPENAMES = ["REQ", "RESPONSE", "TEXT_MSG", "ACK", "ADVERT", "GRP_TXT", "GRP_DATA", "ANON_REQ", "PATH", "TRACE", "MULTIPART", "CONTROL"]
 ROUTE_TYPENAMES = ["TC_FLOOD", "FLOOD", "DIRECT", "TC_DIRECT"]
 CONTACT_TYPENAMES = ["NONE","CLI","REP","ROOM","SENS"]
+
+# mDNS service type browsed to discover companion radios reachable over tcp
+MDNS_SERVICE = "_meshcore._tcp.local."
 
 # Fallback address if config file not found
 # if None or "" then a scan is performed
@@ -4895,8 +4905,8 @@ def command_usage() :
     -D : debug (sets logging to DEBUG)
     -q : quiet (sets logging to ERROR)
     -S : scan for devices and show a selector
-    -l : list available ble/serial devices and exit
-    -T <timeout>    : timeout for the ble scan (-S and -l) default 2s
+    -l : list available ble/tcp (mDNS)/serial devices and exit
+    -T <timeout>    : timeout for the ble/mDNS scan (-S and -l) default 2s
     -a <address>    : specifies device address (can be a name)
     -d <name>       : filter meshcore devices with name or address
     -P              : forces pairing via the OS
@@ -5710,6 +5720,67 @@ async def repeater_loop(ser):
         await process_repeater_line(ser, cmd, repeater_name=device_name)
 
 
+async def mdns_discover(timeout=2):
+    """ Browse the network for MeshCore devices advertised through mDNS
+
+        Returns a list of dicts sorted by name, with keys :
+            name      : node name (txt record node-name, else instance name)
+            host      : mDNS hostname (e.g. "meshcore_mynode.local.") or None
+            port      : tcp port
+            addresses : list of ip addresses (as strings)
+            firmware  : firmware version (txt record) or None
+
+        Returns an empty list if zeroconf is not available or if the
+        network can't be browsed.
+    """
+    if not ZEROCONF_AVAILABLE:
+        return []
+
+    found = {}
+    pending = set()
+
+    async def resolve(zc, service_type, name):
+        info = AsyncServiceInfo(service_type, name)
+        if await info.async_request(zc, 2000):
+            addresses = info.parsed_addresses()
+            if info.port and addresses:
+                # the instance name is sanitized by the firmware (meshcore_<name>),
+                # the real node name is in the node-name txt record
+                props = {k.decode(errors="replace"): v.decode(errors="replace")
+                         for k, v in (info.properties or {}).items() if v is not None}
+                found[name] = {
+                    "name": props.get("node-name") or name.removesuffix("." + service_type),
+                    "host": info.server,
+                    "port": info.port,
+                    "addresses": addresses,
+                    "firmware": props.get("firmware-version"),
+                }
+
+    def on_service_change(zeroconf, service_type, name, state_change):
+        if state_change is ServiceStateChange.Added:
+            task = asyncio.ensure_future(resolve(zeroconf, service_type, name))
+            pending.add(task)
+            task.add_done_callback(pending.discard)
+
+    aiozc = None
+    browser = None
+    try:
+        aiozc = AsyncZeroconf()
+        browser = AsyncServiceBrowser(aiozc.zeroconf, MDNS_SERVICE,
+                                      handlers=[on_service_change])
+        await asyncio.sleep(timeout)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    except OSError as e:
+        logger.info(f"mDNS discovery not available: {e}")
+    finally:
+        if browser is not None:
+            await browser.async_cancel()
+        if aiozc is not None:
+            await aiozc.async_close()
+
+    return sorted(found.values(), key=lambda s: s["name"])
+
 async def main(argv):
     """ Do the job """
     global HAS_CLI_CMD
@@ -5787,7 +5858,11 @@ async def main(argv):
             case "-b" :
                 baudrate = int(arg)
             case "-t" :
-                hostname = arg
+                if ":" in arg:
+                    port = arg.split(":")[1]
+                    hostname = arg.split(":")[0]
+                else:
+                    hostname = arg
             case "-p" :
                 port = int(arg)
             case "-j" :
@@ -5808,6 +5883,10 @@ async def main(argv):
             case "-q": # quiet (turns logger to ERROR only)
                 quiet = True
             case "-l" :
+                # start mDNS browsing now so it overlaps with the BLE scan
+                mdns_task = None
+                if ZEROCONF_AVAILABLE and not repeater_mode:
+                    mdns_task = asyncio.ensure_future(mdns_discover(timeout=timeout))
                 if BLEAK_AVAILABLE and not repeater_mode:
                     print("BLE devices:")
                     try :
@@ -5819,6 +5898,14 @@ async def main(argv):
                                 print(f" {d.address}  {d.name}")
                     except (BleakError, BleakDBusError):
                         print(" No BLE HW")
+                    print("")
+                if mdns_task is not None:
+                    print("TCP devices (mDNS):")
+                    services = await mdns_task
+                    if len(services) == 0:
+                        print(" No mDNS device found")
+                    for s in services:
+                        print(f" {s['addresses'][0] + ':' + str(s['port']):<22} {s['name']}")
                     print("")
                 print("Serial ports:")
                 ports = serial.tools.list_ports.comports()
@@ -5889,7 +5976,11 @@ async def main(argv):
 
     mc = None
     if not hostname is None : # connect via tcp
-        mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
+        try:
+            mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
+        except Exception as err:
+            print(f"Error trying to connect via TCP: {err}")
+
     elif not serial_port is None : # connect via serial port
         mc = await MeshCore.create_serial(port=serial_port, baudrate=baudrate, debug=debug, only_error=json_output, dtr=serial_dtr, rts=serial_rts)
         if mc is None: # did not connect

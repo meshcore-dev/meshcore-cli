@@ -19,6 +19,7 @@ license = "MIT"
 license-files = ["LICEN[CS]E*"]
 dependencies = [ "meshcore >= 2.3.22",
 				 "bleak >= 0.22",
+				 "zeroconf >= 0.131",
 				 "prompt_toolkit >= 3.0.50", 
 				 "requests >= 2.28.0" ]
 

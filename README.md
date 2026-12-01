@@ -61,8 +61,8 @@ Arguments mostly deals with connection to the node
     -j : json output (disables init file)
     -D : debug
     -S : scan for devices and show a selector
-    -l : list available ble/serial devices and exit
-    -T &lt;timeout&gt;    : timeout for the ble scan (-S and -l) default 2s
+    -l : list available ble/tcp (mDNS)/serial devices and exit
+    -T &lt;timeout&gt;    : timeout for the ble/mDNS scan (-S and -l) default 2s
     -a &lt;address&gt;    : specifies device address (can be a name)
     -d &lt;name&gt;       : filter meshcore devices with name or address
     -P              : forces pairing via the OS
