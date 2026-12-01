@@ -123,6 +123,11 @@ HANDLERS = { # dicts that will be indexed by numbers
 LAST_HANDLER_ID = 0
 HANDLER_QUEUE_SIZE = 100
 
+# Timers for repeating commands
+TIMERS = {}
+LAST_TIMER_ID = 0
+CMD_LOCK = asyncio.Lock()
+
 # is the companion supposed to have cli
 HAS_CLI_CMD = False
 
@@ -227,6 +232,23 @@ def enqueue_handler_event(handler_type, payload):
             handler["queue"].put_nowait(message)
         except asyncio.QueueFull:
             logger.warning(f"Handler {handler['id']} queue is full; dropping event")
+
+async def run_timer(mc, timer):
+    while True:
+        await asyncio.sleep(timer["secs"])
+        async with CMD_LOCK:
+            base = set_scope.current_scope
+            if base is None:
+                base = ""
+            try:
+                if timer["scope"] != base:
+                    await set_scope(mc, timer["scope"])
+                await process_redirected_line(mc, timer["cmd"], timer["contact"], timer["scope"], None, base, json_output=timer["json"])
+            except Exception as e:
+                logger.error(f"Timer {timer['id']}: {e}")
+            finally:
+                if timer["scope"] != base:
+                    await set_scope(mc, base)
 
 async def write_handler(handler):
     try:
@@ -752,6 +774,9 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "handler_attach": {"rxlog":None, "msgs":None, "chan_data":None, "telemetry":None},
         "handler_detach": None,
         "handlers": None,
+        "timer": None,
+        "timer_cancel": None,
+        "timers": None,
         "login" : contact_list,
         "cmd" : contact_list,
         "req_status" : contact_list,
@@ -911,6 +936,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "?scope":None,
         "?contact_info":None,
         "?apply_to":None,
+        "?timer":None,
         "?at":None,
         "?lc":None,
         "?node_discover":None,
@@ -1175,9 +1201,6 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
 
         last_ack = True
         while True:
-            # reset scope (if changed)
-            scope = await set_scope(mc, scope)
-
             # reset sink to stdout
             sink = sys.stdout
 
@@ -1314,7 +1337,9 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
                 line = line[1:].strip()
 
             try:
-                (new_contact, new_scope, last_ack) = await process_redirected_line(mc, line, contact, scope, prev_contact, prev_scope, json_output=jo, sink=sink)
+                async with CMD_LOCK:
+                    scope = await set_scope(mc, scope) # reset scope (if changed)
+                    (new_contact, new_scope, last_ack) = await process_redirected_line(mc, line, contact, scope, prev_contact, prev_scope, json_output=jo, sink=sink)
             except Exception as e:
                 logger.error(f"Unexpected error: {e}")
                 logger.debug(traceback.format_exc())
@@ -1335,6 +1360,9 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
         # Handle task cancellation from KeyboardInterrupt in asyncio.run()
         sink.write("Exiting cli\n")
         sink.flush()
+    finally:
+        for nb in list(TIMERS):
+            TIMERS.pop(nb)["task"].cancel()
 
 if platform.system() == "Darwin" or platform.system() == "Windows":
     interactive_loop.classic = True
@@ -2436,7 +2464,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
     """ process next command
         returns (following, output_str)
     """
-    global ARROW_HEAD, SLASH_START, SLASH_END, INVERT_SLASH, LAST_HANDLER_ID
+    global ARROW_HEAD, SLASH_START, SLASH_END, INVERT_SLASH, LAST_HANDLER_ID, LAST_TIMER_ID
     global LC_DISPLAY_TYPES, LC_OUTPUT_FORMAT, LC_SORT_ORDER
     global LAST_DISCOVERED_NODES
     output_str = ""
@@ -4637,6 +4665,86 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
             case "handlers":
                 output_str += json.dumps(HANDLERS, default=str)+end
 
+            case "timer":
+                argnum = 2 # [-j] [-c<contact>] [-s<scope>] secs line
+                t_contact = None
+                t_scope = set_scope.current_scope
+                if t_scope is None:
+                    t_scope = ""
+                t_json = json_output
+                valid = True
+
+                args = cmds[1:]
+                while len(args) > 0 and args[0][0] == "-":
+                    argnum += 1
+
+                    if args[0].startswith("-j"): # force json output for the timer
+                        t_json = True
+
+                    if args[0].startswith("-c"): # contact (~ for root)
+                        c = args[0][2:]
+                        if c == "~" or c == "/":
+                            t_contact = None
+                        else:
+                            t_contact = await get_contact_from_arg(mc, c)
+                            if t_contact is None:
+                                if c == "public":
+                                    t_contact = {"adv_name" : "public", "type" : 0, "chan_nb" : 0}
+                                    if hasattr(mc, "channels"):
+                                        t_contact["adv_name"] = mc.channels[0]["channel_name"]
+                                elif c.startswith("ch") and c[2:].isnumeric():
+                                    nb = int(c[2:])
+                                    t_contact = {"adv_name" : c, "type" : 0, "chan_nb" : nb}
+                                    if hasattr(mc, "channels"):
+                                        t_contact["adv_name"] = mc.channels[nb]["channel_name"]
+                                else:
+                                    chan = await get_channel_by_name(mc, c)
+                                    if chan is None:
+                                        valid = False
+                                        logger.error(f"Unknown contact {c}")
+                                    else:
+                                        t_contact = {"adv_name": chan["channel_name"],
+                                                     "type": 0,
+                                                     "chan_nb": chan["channel_idx"],}
+
+                    if args[0].startswith("-s"): # scope
+                        t_scope = args[0][2:]
+
+                    args = args[1:]
+
+                if valid:
+                    LAST_TIMER_ID = LAST_TIMER_ID + 1
+                    timer = {}
+                    timer["id"] = LAST_TIMER_ID
+                    timer["secs"] = float(args[0])
+                    timer["cmd"] = args[1]
+                    timer["scope"] = t_scope
+                    timer["contact"] = t_contact
+                    timer["json"] = t_json
+                    timer["task"] = asyncio.create_task(run_timer(mc, timer))
+                    TIMERS[LAST_TIMER_ID] = timer
+                    if json_output:
+                        output_str += json.dumps(timer, default=str)+end
+                    else:
+                        output_str += f"New timer {timer['id']}{end}"
+
+            case "timer_cancel":
+                argnum = 1
+                nb = int(cmds[1])
+                timer = TIMERS.pop(nb)
+                timer["task"].cancel()
+                try:
+                    await timer["task"]
+                except asyncio.CancelledError:
+                    pass
+                if json_output:
+                    output_str += json.dumps({"timer": timer, "status": "cancelled"}, default=str)+end
+                else:
+                    output_str += f"Cancelled timer {nb} of cmd {timer['cmd']}{end}"
+
+            case "timers":
+                output_str += json.dumps(TIMERS, default=str)+end
+
             case "chat" | "im" | "interactive":
                 # kept for retrocompatibility, but this is now not 
                 # allowed to do chat from chat so this will break the loop
@@ -4719,6 +4827,9 @@ def command_help():
     aliases_load           : load aliases from a file
     handler_attach <d> <c> : attach c as a handler for d
     handler_detach <n>     : detach an handler (from its handle n)
+    timer <s> <c>          : runs command c every s seconds
+    timer_cancel <n>       : cancels a timer (from its handle n)
+    timers                 : lists current timers
   Messaging
     msg <name> <msg>       : send message to node by name           m  {
     wait_ack               : wait an ack                            wa }
@@ -5160,6 +5271,22 @@ meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
 
  * `handler_detach <n>` detaches handler with number `n`
  * `handlers` lists current handlers
+""")
+
+    elif "timer" in cmdname:
+        print("""timer [-j] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds
+        
+ * args:
+  - `-j` forces json output for the timed line.
+  - `-c` sets the contact the line is run from (`~` for root).
+  - `-s` sets the scope for the line, defaults to the current scope.
+
+ * `timer_cancel <n>` cancels timer number `n`
+ * `timers` lists current timers
+  
+ * Note: 
+  - The line has to be quoted if it has more than one word, redirections can be used inside the quotes.
+
 """)
 
     else:

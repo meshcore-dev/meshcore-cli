@@ -95,6 +95,9 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     aliases_load           : load aliases from a file
     handler_attach &lt;d&gt; &lt;c&gt; : attach c as a handler for d (rxlog|msgs|chan_data|telemetry)
     handler_detach &lt;n&gt;     : detach an handler (from its handle n)
+    timer &lt;s&gt; &lt;c&gt;          : runs command c every s seconds
+    timer_cancel &lt;n&gt;       : cancels a timer (from its handle n)
+    timers                 : lists current timers
   Messaging
     msg &lt;name&gt; &lt;msg&gt;       : send message to node by name           m  {
     wait_ack               : wait an ack                            wa }
@@ -229,6 +232,18 @@ handler_attach rxlog cat
 ```
 
 Will print out the content of `rx_log` as it comes in.
+
+#### Timers
+
+`timer [-j] [-c<contact>] [-s<scope>] <s> <line>` runs `line` every `s` seconds.
+
+ - `-c` sets the contact the line is run from (`~` for root).
+ - `-s` sets the scope for the line (default is the current scope of the node).
+ - `-j` forces json output for the timed line.
+
+`timers` lists the running timers and `timer_cancel <n>` cancels timer `n`.
+
+From the command line, timers only run while a command is waiting, so end the command list with `sleep <s>` or `wk` (`meshcli timer 60 "chan 1 hi" sleep 3600`). In chat mode, a `sleep` or `wk` holds up timers until it returns.
 
 ### Contact management
 
