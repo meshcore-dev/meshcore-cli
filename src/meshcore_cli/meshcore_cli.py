@@ -162,6 +162,15 @@ LC_SORT_ORDER = ""
 
 LAST_DISCOVERED_NODES = []
 
+def parse_duration(s, unit="s"):
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    s = str(s).strip()
+    if s and s[-1] in mult:
+        unit = s[-1]
+        s = s[:-1]
+    secs = float(s) * mult[unit]
+    return secs
+
 def time_ago_from_timestamp (timestamp):
     if timestamp == 0:
         return "0"
@@ -1343,7 +1352,6 @@ if platform.system() == "Darwin" or platform.system() == "Windows":
 else:
     interactive_loop.classic = False
 
-
 async def process_redirected_line(mc, line, contact=None, scope="*", prev_contact=None, prev_scope="*", json_output=False, sink=sys.stdout, end="\n"):
     if line.startswith("@") and len(line) > 1: # alias => replace and resolve parameters
         try:
@@ -1790,7 +1798,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
 
     if line.startswith("sleep ") or line.startswith("s "):
         try:
-            sleeptime = int(line.split(" ",2)[1])
+            sleeptime = parse_duration(line.split(" ",2)[1])
             cmd_pos = 2
         except IndexError: # nothing arg after sleep
             sleeptime = 1
@@ -1849,7 +1857,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
 
     if line.startswith("set timeout "):
         cmds=line.split(" ")
-        contact["timeout"] = float(cmds[2])
+        contact["timeout"] = parse_duration(cmds[2])
         return True
 
     if line == "get timeout":
@@ -2019,12 +2027,8 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
         elif f[0] == "u": #updated
             val_str = f[2:]
             t = time.time()
-            if val_str[-1] == "d": # value in days
-                t = t - float(val_str[0:-1]) * 86400
-            elif val_str[-1] == "h": # value in hours
-                t = t - float(val_str[0:-1]) * 3600
-            elif val_str[-1] == "m": # value in minutes
-                t = t - float(val_str[0:-1]) * 60
+            if val_str[-1] in "smhd": # age
+                t = t - parse_duration(val_str)
             else:
                 t = int(val_str)
             if f[1] == "<": #before
@@ -2037,12 +2041,8 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
         elif f[0] == "a": # last advert
             val_str = f[2:]
             t = time.time()
-            if val_str[-1] == "d": # value in days
-                t = t - float(val_str[0:-1]) * 86400
-            elif val_str[-1] == "h": # value in hours
-                t = t - float(val_str[0:-1]) * 3600
-            elif val_str[-1] == "m": # value in minutes
-                t = t - float(val_str[0:-1]) * 60
+            if val_str[-1] in "smhd": # age
+                t = t - parse_duration(val_str)
             else:
                 t = int(val_str)
             if f[1] == "<": #before
@@ -3525,7 +3525,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     else:
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
-                    contact["timeout"] = float(cmds[2])
+                    contact["timeout"] = parse_duration(cmds[2])
 
             case "disc_path" | "dp" :
                 argnum = 1
@@ -3782,12 +3782,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     else:
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
-                    if cmds[2].endswith("m"):
-                        duration = int(cmds[2][:-1]) * 60
-                    elif cmds[2].endswith("h"):
-                        duration = int(cmds[2][:-1]) * 3600
-                    else:
-                        duration = int(cmds[2])
+                    duration = int(parse_duration(cmds[2]))
                     if cmds[3].startswith('[') or cmds[3].startswith('{'): # json
                         min_deltas = json.loads(cmds[3])
                     else: # custom formating: chan:type:value,
@@ -3853,22 +3848,8 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     else:
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
-                    if cmds[2][-1] == "s":
-                        from_secs = int(cmds[2][0:-1])
-                    elif cmds[2][-1] == "m":
-                        from_secs = int(cmds[2][0:-1]) * 60
-                    elif cmds[2][-1] == "h":
-                        from_secs = int(cmds[2][0:-1]) * 3600
-                    else :
-                        from_secs = int(cmds[2]) * 60 # same as tdeck
-                    if cmds[3][-1] == "s":
-                        to_secs = int(cmds[3][0:-1])
-                    elif cmds[3][-1] == "m":
-                        to_secs = int(cmds[3][0:-1]) * 60
-                    elif cmds[3][-1] == "h":
-                        to_secs = int(cmds[3][0:-1]) * 3600
-                    else :
-                        to_secs = int(cmds[3]) * 60
+                    from_secs = int(parse_duration(cmds[2], "m")) # minutes by default, same as tdeck
+                    to_secs = int(parse_duration(cmds[3], "m"))
                     timeout = 0 if not "timeout" in contact else contact["timeout"]
                     res = await mc.commands.req_mma_sync(contact, from_secs, to_secs, timeout)
                     if res is None :
@@ -4482,7 +4463,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
 
             case "sleep" | "s" :
                 argnum = 1
-                await asyncio.sleep(int(cmds[1]))
+                await asyncio.sleep(parse_duration(cmds[1]))
 
             case "wait_key" | "wk" :
                 try :
@@ -4506,7 +4487,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
 
             case "trywait_msg" | "wmt" :
                 argnum = 1
-                if await mc.wait_for_event(EventType.MESSAGES_WAITING, timeout=int(cmds[1])) :
+                if await mc.wait_for_event(EventType.MESSAGES_WAITING, timeout=parse_duration(cmds[1])) :
                     res = await mc.commands.get_msg()
                     logger.debug(res)
                     output_str += await process_event_message(mc, res, json_output)
@@ -4717,7 +4698,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     LAST_TIMER_ID = LAST_TIMER_ID + 1
                     timer = {}
                     timer["id"] = LAST_TIMER_ID
-                    timer["secs"] = float(args[0])
+                    timer["secs"] = parse_duration(args[0])
                     timer["cmd"] = args[1]
                     timer["scope"] = t_scope
                     timer["contact"] = t_contact
@@ -5275,7 +5256,7 @@ meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
 """)
 
     elif "timer" in cmdname:
-        print("""timer [-j] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds
+        print("""timer [-j] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds (s can be postfixed with s, m, h or d)
         
  * args:
   - `-j` forces json output for the timed line.
@@ -5818,7 +5799,7 @@ async def main(argv):
                 usage()
                 return
             case "-T" :
-                timeout = float(arg)
+                timeout = parse_duration(arg)
             case "-v":
                 version()
                 return
