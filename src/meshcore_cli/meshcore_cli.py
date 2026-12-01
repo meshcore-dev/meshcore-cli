@@ -5858,7 +5858,7 @@ async def main(argv):
             case "-b" :
                 baudrate = int(arg)
             case "-t" :
-                if ":" in arg:
+                if arg.count(":") == 1:
                     port = arg.split(":")[1]
                     hostname = arg.split(":")[0]
                 else:
@@ -5914,7 +5914,10 @@ async def main(argv):
                 return
             case "-S" :
                 choices = []
-
+                # start mDNS browsing now so it overlaps with the BLE scan
+                mdns_task = None
+                if ZEROCONF_AVAILABLE and not repeater_mode:
+                    mdns_task = asyncio.ensure_future(mdns_discover(timeout=timeout))
                 if BLEAK_AVAILABLE and not repeater_mode:
                     try :
                         devices = await BleakScanner.discover(timeout=timeout)
@@ -5923,7 +5926,10 @@ async def main(argv):
                                 choices.append(({"type":"ble","device":d}, f"{d.address:<22} {d.name}"))
                     except (BleakError, BleakDBusError):
                         logger.info("No BLE Device")
-
+                if mdns_task is not None:
+                    services = await mdns_task
+                    for s in services:
+                        choices.append(({"type":"tcp","address":s['addresses'][0],"port":s['port']}, f"{s['addresses'][0] + ':' + str(s['port']):<22} {s['name']}"))
                 ports = serial.tools.list_ports.comports()
                 for port, desc, hwid in sorted(ports):
                     choices.append(({"type":"serial","port":port}, f"{port:<22} {desc}"))
@@ -5945,6 +5951,9 @@ async def main(argv):
                     device = result["device"]
                 elif result["type"] == "serial":
                     serial_port = result["port"]
+                elif result["type"] == "tcp":
+                    hostname = result["address"]
+                    port = result["port"]
                 else:
                     logger.error("Invalid choice")
                     return
@@ -5979,8 +5988,24 @@ async def main(argv):
         try:
             mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
         except Exception as err:
-            print(f"Error trying to connect via TCP: {err}")
-
+            if ZEROCONF_AVAILABLE and not repeater_mode:
+                logger.debug(f"Error trying to connect via TCP: {err} ... trying mDNS")
+                services = await mdns_discover(timeout=timeout)
+                mc = None
+                for s in services:
+                    if hostname in s['name']:
+                        hostname = s['addresses'][0]
+                        port = s['port']
+                        try:
+                            mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
+                        except Exception:
+                            continue
+                        break
+                if mc is None:
+                    print("Could not connect via TCP")
+                    return
+            else:
+                print(f"Could not connect via TCP err:{err}")
     elif not serial_port is None : # connect via serial port
         mc = await MeshCore.create_serial(port=serial_port, baudrate=baudrate, debug=debug, only_error=json_output, dtr=serial_dtr, rts=serial_rts)
         if mc is None: # did not connect
