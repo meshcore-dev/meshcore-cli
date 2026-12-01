@@ -11,7 +11,6 @@ import getopt, json, shlex, re
 import logging
 import requests
 import serial.tools.list_ports
-from pathlib import Path
 import traceback
 import subprocess
 import math
@@ -5988,24 +5987,36 @@ async def main(argv):
         try:
             mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
         except Exception as err:
-            if ZEROCONF_AVAILABLE and not repeater_mode:
+            if ZEROCONF_AVAILABLE and not repeater_mode and hostname and not (':' in hostname or hostname.replace('.', '').isdigit()):
                 logger.debug(f"Error trying to connect via TCP: {err} ... trying mDNS")
                 services = await mdns_discover(timeout=timeout)
                 mc = None
+                name = hostname.lower()
+                srv = None
                 for s in services:
-                    if hostname in s['name']:
-                        hostname = s['addresses'][0]
-                        port = s['port']
-                        try:
-                            mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
-                        except Exception:
-                            continue
+                    if name == s['name'].lower(): # priorize exact match
+                        srv = s
                         break
-                if mc is None:
+                if srv is None:
+                    for s in services:
+                        if name in s['name'].lower() or s['host'] and name in s['host'].lower():
+                            srv = s
+                            break
+                if srv:
+                    hostname = srv['addresses'][0]
+                    port = srv['port']
+                else:
+                    print(f"Could not find {hostname} with mDNS")
+                    return
+
+                try:
+                    mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
+                except Exception:
                     print("Could not connect via TCP")
                     return
             else:
                 print(f"Could not connect via TCP err:{err}")
+                return
     elif not serial_port is None : # connect via serial port
         mc = await MeshCore.create_serial(port=serial_port, baudrate=baudrate, debug=debug, only_error=json_output, dtr=serial_dtr, rts=serial_rts)
         if mc is None: # did not connect
