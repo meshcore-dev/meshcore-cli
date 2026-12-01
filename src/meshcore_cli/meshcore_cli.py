@@ -1305,33 +1305,6 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
             if line == "quit" or line == "q" or line == "/quit" or line == "/q" :
                 break
 
-            if line.startswith("@") and len(line) > 1: # alias => replace and resolve parameters
-                args = shlex.split(line[1:])
-                try:
-                    alias = ALIASES[args[0]]
-
-                    if has_placeholder(alias, "c"):
-                        if not contact is None and contact["type"] > 0:
-                            keywords = {"c": contact['adv_name']}
-                            pargs = args[1:]
-                        else:
-                            keywords = {"c": args[1]}
-                            pargs = args[2:]
-                    else:
-                        keywords = {}
-                        pargs = args[1:]
-
-                    line = formatter.format(alias, *pargs, **keywords)
-                except IndexError as e:
-                    logger.error(f"Error {e}")
-                    continue
-                except KeyError as e:
-                    logger.error(f"Error {e}")
-                    continue
-                except ValueError as e:
-                    logger.error(f"Error {e}")
-                    continue
-
             jo = json_output
             if line.startswith(".") : # toggle json-output for this loop
                 jo = True
@@ -1372,6 +1345,27 @@ else:
 
 
 async def process_redirected_line(mc, line, contact=None, scope="*", prev_contact=None, prev_scope="*", json_output=False, sink=sys.stdout, end="\n"):
+    if line.startswith("@") and len(line) > 1: # alias => replace and resolve parameters
+        try:
+            args = shlex.split(line[1:])
+            alias = ALIASES[args[0]]
+
+            if has_placeholder(alias, "c"):
+                if not contact is None and contact["type"] > 0:
+                    keywords = {"c": contact['adv_name']}
+                    pargs = args[1:]
+                else:
+                    keywords = {"c": args[1]}
+                    pargs = args[2:]
+            else:
+                keywords = {}
+                pargs = args[1:]
+
+            line = formatter.format(alias, *pargs, **keywords)
+        except (IndexError, KeyError, ValueError) as e:
+            logger.error(f"Error {e}")
+            return contact, scope, True
+
     new_contact = contact
     new_scope = scope
     last_ack = True
