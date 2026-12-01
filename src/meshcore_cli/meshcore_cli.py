@@ -243,7 +243,7 @@ async def run_timer(mc, timer):
             try:
                 if timer["scope"] != base:
                     await set_scope(mc, timer["scope"])
-                await process_redirected_line(mc, timer["cmd"], timer["contact"], timer["scope"], None, base, json_output=timer["json"])
+                await process_redirected_line(mc, timer["cmd"], timer["contact"], timer["scope"], None, base, json_output=timer["json"], sink=sys.stdout)
             except Exception as e:
                 logger.error(f"Timer {timer['id']}: {e}")
             finally:
@@ -980,6 +980,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "unsub_telemetry" : None,
         "req_binary" : None,
         "forget_password" : None,
+        "timer" : None,
     }
 
     client_completion_list = dict(contact_completion_list)
@@ -1926,6 +1927,12 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
     # same but for commands with a parameter
     if " " in line:
         cmds = line.split(" ", 1)
+
+        if cmds[0] == "timer": # timer on this contact (a user-given -c still overrides)
+            args = shlex.split(line, posix=True)
+            await process_cmds(mc, args[:1] + ["-c" + contact["adv_name"]] + args[1:], json_output=json_output, sink=sink)
+            return True
+
         if "%" in cmds[0]:
             dest_scope = cmds[0].split("%")[-1]
             cmds[0] = cmds[0][:-len(dest_scope)-1]
