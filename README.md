@@ -235,11 +235,13 @@ Will print out the content of `rx_log` as it comes in.
 
 #### Timers
 
-`timer [-j] [-c<contact>] [-s<scope>] <s> <line>` runs `line` every `s` seconds.
+`timer [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] <s> <line>` runs `line` every `s` seconds.
 
  - `-c` sets the contact the line is run from (`~` for root).
  - `-s` sets the scope for the line (default is the current scope of the node).
  - `-j` forces json output for the timed line.
+ - `-x` executes the line immediately instead of waiting `s` seconds for the first run.
+ - `-n` runs the line `count` times and then disarms the timer (default: runs until cancelled). For instance `timer -x -n3 10m "chan 1 hi"` sends the message right away, then 2 more times at 10 minute intervals.
 
 `timers` lists the running timers and `timer_cancel <n>` cancels timer `n`.
 

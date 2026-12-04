@@ -252,8 +252,12 @@ def enqueue_handler_event(handler_type, payload):
             logger.warning(f"Handler {handler['id']} queue is full; dropping event")
 
 async def run_timer(mc, timer):
+    first = timer["exec"] # -x: first run without waiting for the delay
     while True:
-        await asyncio.sleep(timer["secs"])
+        if first:
+            first = False
+        else:
+            await asyncio.sleep(timer["secs"])
         async with CMD_LOCK:
             base = set_scope.current_scope
             if base is None:
@@ -267,6 +271,13 @@ async def run_timer(mc, timer):
             finally:
                 if timer["scope"] != base:
                     await set_scope(mc, base)
+
+        # n given: count the run and disarm the timer once it is exhausted
+        if timer["remaining"] is not None:
+            timer["remaining"] -= 1
+            if timer["remaining"] <= 0:
+                TIMERS.pop(timer["id"], None)
+                return
 
 async def write_handler(handler):
     try:
@@ -4658,17 +4669,29 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 output_str += json.dumps(HANDLERS, default=str)+end
 
             case "timer":
-                argnum = 2 # [-j] [-c<contact>] [-s<scope>] secs line
+                argnum = 2 # [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] secs line
                 t_contact = None
                 t_scope = set_scope.current_scope
                 if t_scope is None:
                     t_scope = ""
                 t_json = json_output
+                t_count = None # None = runs until cancelled
+                t_exec = False # -x : first run without delay
                 valid = True
 
                 args = cmds[1:]
                 while len(args) > 0 and args[0][0] == "-":
                     argnum += 1
+
+                    if args[0].startswith("-x"): # exec now, then every s seconds
+                        t_exec = True
+
+                    if args[0].startswith("-n"): # number of runs before disarming
+                        if args[0][2:].isdigit() and int(args[0][2:]) > 0:
+                            t_count = int(args[0][2:])
+                        else:
+                            valid = False
+                            logger.error(f"Invalid count {args[0][2:]!r} for -n, expected a positive integer")
 
                     if args[0].startswith("-j"): # force json output for the timer
                         t_json = True
@@ -4713,6 +4736,9 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     timer["scope"] = t_scope
                     timer["contact"] = t_contact
                     timer["json"] = t_json
+                    timer["exec"] = t_exec
+                    timer["count"] = t_count
+                    timer["remaining"] = t_count
                     timer["task"] = asyncio.create_task(run_timer(mc, timer))
                     TIMERS[LAST_TIMER_ID] = timer
                     if json_output:
@@ -4723,7 +4749,10 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
             case "timer_cancel":
                 argnum = 1
                 nb = int(cmds[1])
-                timer = TIMERS.pop(nb)
+                timer = TIMERS.pop(nb, None)
+                if timer is None:
+                    logger.error(f"No timer {nb} (unknown, cancelled or already finished)")
+                    return (cmds[argnum+1:], output_str)
                 timer["task"].cancel()
                 try:
                     await timer["task"]
@@ -4819,7 +4848,7 @@ def command_help():
     aliases_load           : load aliases from a file
     handler_attach <d> <c> : attach c as a handler for d
     handler_detach <n>     : detach an handler (from its handle n)
-    timer <s> <c>          : runs command c every s seconds
+    timer [-x] [-n<k>] <s> <c> : runs command c every s seconds (k times if -n, now if -x)
     timer_cancel <n>       : cancels a timer (from its handle n)
     timers                 : lists current timers
   Messaging
@@ -5266,10 +5295,12 @@ meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
 """)
 
     elif "timer" in cmdname:
-        print("""timer [-j] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds (s can be postfixed with s, m, h or d)
+        print("""timer [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds (s can be postfixed with s, m, h or d)
         
  * args:
   - `-j` forces json output for the timed line.
+  - `-x` executes the line immediately, then every `s` seconds (without it, the first run happens after `s` seconds).
+  - `-n` runs the line `count` times, then disarms the timer (default: runs until cancelled).
   - `-c` sets the contact the line is run from (`~` for root).
   - `-s` sets the scope for the line, defaults to the current scope.
 
