@@ -16,8 +16,9 @@ import subprocess
 import math
 from prompt_toolkit.shortcuts import PromptSession
 from prompt_toolkit.shortcuts import CompleteStyle
-from prompt_toolkit.completion import NestedCompleter, PathCompleter
+from prompt_toolkit.completion import NestedCompleter, PathCompleter, Completer, Completion
 from prompt_toolkit.history import FileHistory
+from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import ANSI
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.shortcuts import radiolist_dialog
@@ -715,12 +716,38 @@ class MyNestedCompleter(NestedCompleter):
         else: # normal behavior for remainder
             yield from super().get_completions(document, complete_event)
 
+class OptionsCompleter(Completer):
+    def __init__(self, options, then=None):
+        self.options = list(options)
+        if isinstance(then, dict):
+            then = NestedCompleter.from_nested_dict(then)
+        self.then = then
+
+    def get_completions(self, document, complete_event):
+        words = document.text_before_cursor.split(" ")
+        current = words[-1]
+        done = [w for w in words[:-1] if w]
+
+        n = 0 # leading words that are options
+        while n < len(done) and done[n].startswith("-"):
+            n += 1
+
+        if n == len(done) and (current == "" or current.startswith("-")):
+            used = {w[:2] for w in done}
+            for o in self.options:
+                if o[:2] not in used and o.startswith(current):
+                    yield Completion(o, start_position=-len(current))
+
+        if self.then is not None and not current.startswith("-"):
+            rest = " ".join(done[n:] + [current])
+            yield from self.then.get_completions(Document(rest, len(rest)), complete_event)
+
 
 def make_completion_dict(contacts, pending=None, to=None, channels=None):
     pending = pending or {}
     contact_list = {}
     pending_list = {}
-    discovered_list = {"-a":None}
+    discovered_list = {}
     to_list = {}
 
     to_list["~"] = None
@@ -761,7 +788,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
     root_completion_list = {
         "public" : None,
         "chan" : None,
-        "chan_data" : None,
+        "chan_data" : OptionsCompleter(["-p"]),
         "ver" : None,
         "infos" : None,
         "advert" : None,
@@ -774,7 +801,8 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "reboot" : None,
         "card" : None,
         "upload_card" : None,
-        "contacts": None,
+        "contacts": OptionsCompleter(["-s", "-f", "-t", "-b", "-q", "-l"]),
+        "lc": OptionsCompleter(["-s", "-f", "-t", "-b", "-q", "-l"]),
         "pending_contacts": None,
         "add_pending": pending_list,
         "flush_pending": None,
@@ -785,9 +813,9 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "path": contact_list,
         "disc_path" : contact_list,
         "advert_path" : contact_list | pending_list,
-        "node_discover": {"-tall":None, "-tsens":None, "-trep":None, "-tcomp":None, "-troom":None, "-tcli":None},
+        "node_discover": OptionsCompleter(["-f", "-tall", "-tsens", "-trep", "-tcomp", "-troom", "-tcli"]),
         "list_discovered": None,
-        "add_discovered": discovered_list,
+        "add_discovered": OptionsCompleter(["-a", "-n"], then=discovered_list),
         "trace" : None,
         "reset_path" : contact_list,
         "change_path" : contact_list,
@@ -803,7 +831,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "handler_attach": {"rxlog":None, "msgs":None, "chan_data":None, "telemetry":None},
         "handler_detach": None,
         "handlers": None,
-        "timer": None,
+        "timer": OptionsCompleter(["-j", "-x", "-n", "-c", "-s"]),
         "timer_cancel": None,
         "timers": None,
         "login" : contact_list,
@@ -1010,7 +1038,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "unsub_telemetry" : None,
         "req_binary" : None,
         "forget_password" : None,
-        "timer" : None,
+        "timer" : OptionsCompleter(["-j", "-x", "-n", "-s"]),
     }
 
     client_completion_list = dict(contact_completion_list)
