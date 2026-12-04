@@ -266,7 +266,7 @@ async def run_timer(mc, timer):
             try:
                 if timer["scope"] != base:
                     await set_scope(mc, timer["scope"])
-                await process_redirected_line(mc, timer["cmd"], timer["contact"], timer["scope"], None, base, json_output=timer["json"], sink=sys.stdout)
+                await process_redirected_line(mc, timer["cmd"], timer["contact"], timer["scope"], None, base, json_output=timer["json"], sink=sys.stdout, stream=timer["stream"])
             except Exception as e:
                 logger.error(f"Timer {timer['id']}: {e}")
             finally:
@@ -831,7 +831,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "handler_attach": {"rxlog":None, "msgs":None, "chan_data":None, "telemetry":None},
         "handler_detach": None,
         "handlers": None,
-        "timer": OptionsCompleter(["-j", "-x", "-n", "-c", "-s"]),
+        "timer": OptionsCompleter(["-j", "-x", "-n", "-c", "-s", "-u"]),
         "timer_cancel": None,
         "timers": None,
         "login" : contact_list,
@@ -1038,7 +1038,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "unsub_telemetry" : None,
         "req_binary" : None,
         "forget_password" : None,
-        "timer" : OptionsCompleter(["-j", "-x", "-n", "-s"]),
+        "timer" : OptionsCompleter(["-j", "-x", "-n", "-s", "-u"]),
     }
 
     client_completion_list = dict(contact_completion_list)
@@ -1401,7 +1401,7 @@ if platform.system() == "Darwin" or platform.system() == "Windows":
 else:
     interactive_loop.classic = False
 
-async def process_redirected_line(mc, line, contact=None, scope="*", prev_contact=None, prev_scope="*", json_output=False, sink=sys.stdout, end="\n"):
+async def process_redirected_line(mc, line, contact=None, scope="*", prev_contact=None, prev_scope="*", json_output=False, sink=sys.stdout, end="\n", stream=True):
     if line.startswith("@") and len(line) > 1: # alias => replace and resolve parameters
         try:
             args = shlex.split(line[1:])
@@ -1455,8 +1455,11 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
         line = line[1:].strip()
         try:
             pcom, mcline = split_first_token(line)
-            with subprocess.Popen(shlex.split(pcom, posix=True), stdin=subprocess.PIPE, stdout=sink,text=True) as process:
+            with subprocess.Popen(shlex.split(pcom, posix=True), stdin=subprocess.PIPE, stdout=sink if stream else subprocess.PIPE, text=True) as process:
                 (new_contact, new_scope, last_ack) = await process_redirected_line(mc, mcline, contact, scope, prev_contact, prev_scope, json_output=json_output, sink=process.stdin)
+                if not stream:
+                    process.stdin.close()
+                    sink.write(process.stdout.read())
         except ValueError:
             logger.error("Couldn't parse name")
         except FileNotFoundError:
@@ -4697,7 +4700,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 output_str += json.dumps(HANDLERS, default=str)+end
 
             case "timer":
-                argnum = 2 # [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] secs line
+                argnum = 2 # [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] [-u] secs line
                 t_contact = None
                 t_scope = set_scope.current_scope
                 if t_scope is None:
@@ -4705,6 +4708,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 t_json = json_output
                 t_count = None # None = runs until cancelled
                 t_exec = False # -x : first run without delay
+                t_stream = False # -u : unbuffered, pipe output goes under the prompt
                 valid = True
 
                 args = cmds[1:]
@@ -4750,6 +4754,9 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                                                      "type": 0,
                                                      "chan_nb": chan["channel_idx"],}
 
+                    if args[0].startswith("-u"): # unbuffered: streaming
+                        t_stream = True
+
                     if args[0].startswith("-s"): # scope
                         t_scope = args[0][2:]
 
@@ -4765,6 +4772,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     timer["contact"] = t_contact
                     timer["json"] = t_json
                     timer["exec"] = t_exec
+                    timer["stream"] = t_stream
                     timer["count"] = t_count
                     timer["remaining"] = t_count
                     timer["task"] = asyncio.create_task(run_timer(mc, timer))
@@ -5323,7 +5331,7 @@ meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
 """)
 
     elif "timer" in cmdname:
-        print("""timer [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] <s> <line>: runs line every s seconds (s can be postfixed with s, m, h or d)
+        print("""timer [-j] [-x] [-n<count>] [-c<contact>] [-s<scope>] [-u] <s> <line>: runs line every s seconds (s can be postfixed with s, m, h or d)
         
  * args:
   - `-j` forces json output for the timed line.
@@ -5331,6 +5339,7 @@ meshcore-cli lets you attach shell process to msg rx_log chan_data or telemetry
   - `-n` runs the line `count` times, then disarms the timer (default: runs until cancelled).
   - `-c` sets the contact the line is run from (`~` for root).
   - `-s` sets the scope for the line, defaults to the current scope.
+  - `-u` will execute the command unbuffered in case of redirection (buffering is necessary to easily print output above prompt).
 
  * `timer_cancel <n>` cancels timer number `n`
  * `timers` lists current timers
