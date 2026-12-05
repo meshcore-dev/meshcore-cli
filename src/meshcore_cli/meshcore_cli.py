@@ -4977,6 +4977,7 @@ def command_usage() :
     -a <address>    : specifies device address (can be a name)
     -d <name>       : filter meshcore devices with name or address
     -P              : forces pairing via the OS
+    --pin <pin>     : forces pairing via the OS using this pin
     -t <hostname>   : connects via tcp/ip
     -p <port>       : specifies tcp port (default 5000)
     -s <port>[:opts]: use serial port <port>
@@ -5881,7 +5882,7 @@ async def main(argv):
             address = f.readline().strip()
 
     try:
-        opts, args = getopt.getopt(argv, "a:d:s:ht:p:b:fjDhvSlT:Pc:Crqi")
+        opts, args = getopt.getopt(argv, "a:d:s:ht:p:b:fjDhvSlT:Pc:Crqi", ["pin="])
     except getopt.GetoptError:
         print("Unrecognized option, use -h to get more help")
         command_usage()
@@ -5903,6 +5904,8 @@ async def main(argv):
                 address = arg
             case "-P" : # pairing
                 pin = True
+            case "--pin" : # pairing with a given pin
+                pin = arg
             case "-s" : # serial port
                 if ":" in arg:
                     serial_opts=arg.split(":",1)[1].split(',')
