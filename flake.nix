@@ -17,12 +17,12 @@
 
         meshcore = python3Packages.buildPythonPackage rec {
           pname = "meshcore";
-          version = "2.3.22";
+          version = "2.3.23";
           pyproject = true;
 
           src = python3Packages.fetchPypi {
             inherit pname version;
-			sha256 = "sha256-dxiG5cJcteqXP0+XWVfnPpb0Mp+8oes5FvrFfBMzUBA=";
+			sha256 = "sha256-cU85RRdfpK6knerJ2/a5v5aXqpgdBRchIBSMQ3Vs1jM=";
           };
 
           build-system = [ python3Packages.hatchling ];
@@ -32,6 +32,7 @@
             python3Packages.pycayennelpp
             python3Packages.pyserial-asyncio-fast
             python3Packages.pycryptodome
+			python3Packages.zeroconf
           ];
 
           pythonImportsCheck = [ "meshcore" ];
