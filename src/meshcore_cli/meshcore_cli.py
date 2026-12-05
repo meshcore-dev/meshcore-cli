@@ -1402,7 +1402,7 @@ else:
     interactive_loop.classic = False
 
 async def process_redirected_line(mc, line, contact=None, scope="*", prev_contact=None, prev_scope="*", json_output=False, sink=sys.stdout, end="\n", stream=True):
-    if line.startswith("@") and len(line) > 1: # alias => replace and resolve parameters
+    if line.startswith("@") and line[1:2].isalnum(): # alias => replace and resolve parameters
         try:
             args = shlex.split(line[1:])
             alias = ALIASES[args[0]]
@@ -4585,6 +4585,8 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     argnum = 2
                     if cmds[2] == "":
                         ALIASES.pop(cmds[1], None)
+                    elif not cmds[1][:1].isalnum():
+                        logger.error("Alias key must start with a letter or digit")
                     else:
                         ALIASES[cmds[1]] = cmds[2]
                 elif len(cmds) > 1: # get value if exists
