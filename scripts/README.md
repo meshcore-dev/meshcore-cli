@@ -1,6 +1,6 @@
 # Some example scripts to interact with meshcore-cli
 
-Since version 1.16 it is possible to interact with external scripts through a redirection mechanism.
+Since version 1.6.0 it is possible to interact with external scripts through a redirection mechanism.
 
 Result of meshcore-cli commands can be redirected to files or processes, starting your lines with `|`, `>` or `>>`. While it is possible to inject the stdout from a command inside the meshcore-cli line using `<|`
 
