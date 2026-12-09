@@ -353,6 +353,50 @@ def escape_ansi(line):
     ansi_escape = re.compile(r'(?:\x1B[@-_]|[\x80-\x9F])[0-?]*[ -/]*[@-~]')
     return ansi_escape.sub('', line)
 
+# External values (command output, alias parameters, contact names) must never be
+# parsed as meshcli syntax. They are replaced by an opaque token while the line is
+# parsed, and restored with expand() only where the argument is finally used.
+VALUES = []
+TOKEN_RE = re.compile("\ue000([0-9]+)\ue001")
+
+def protect(value):
+    if value not in VALUES:
+        VALUES.append(value)
+    return f"\ue000{VALUES.index(value)}\ue001"
+
+def expand(text):
+    def restore(m):
+        nb = int(m.group(1))
+        return VALUES[nb] if nb < len(VALUES) else m.group(0)
+    return TOKEN_RE.sub(restore, text) # single pass, never recursive
+
+def split_output(template, output, sep=None):
+    """ Values for the positional placeholders of a `<|` line : one placeholder
+        gets the whole output, N placeholders get N fields of it
+    """
+    fields = [f for _, f, _, _ in string.Formatter().parse(template) if f is not None]
+    count = max([fields.count("")] + [int(f) + 1 for f in fields if f.isdigit()]) if fields else 0
+    if count < 2:
+        return [protect(output.strip())]
+    return split_fields(output, count, sep)
+
+def split_fields(output, count, sep=None):
+    """ Split output into count values, the last one gets the remainder.
+        Without separator, any run of whitespace separates two fields.
+    """
+    output = output.strip() if sep is None else output.strip("\r\n")
+    values = output.split(sep, count - 1)
+    if len(values) < count:
+        raise IndexError(f"expected {count} fields, got {len(values)}")
+    return [protect(v) for v in values]
+
+def program_args(command):
+    """ argv for a program to run, its name cannot come from an external value """
+    args = shlex.split(command, posix=True)
+    if args and TOKEN_RE.search(args[0]):
+        raise PermissionError("program name cannot be an external value")
+    return [expand(a) for a in args]
+
 class SafeFormatter(string.Formatter):
     def get_value(self, key, args, kwargs):
         if isinstance(key, str) and key not in kwargs:
@@ -1411,16 +1455,16 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
 
             if has_placeholder(alias, "c"):
                 if not contact is None and contact["type"] > 0:
-                    keywords = {"c": contact['adv_name']}
+                    keywords = {"c": protect(contact['adv_name'])}
                     pargs = args[1:]
                 else:
-                    keywords = {"c": args[1]}
+                    keywords = {"c": protect(args[1])}
                     pargs = args[2:]
             else:
                 keywords = {}
                 pargs = args[1:]
 
-            line = formatter.format(alias, *pargs, **keywords)
+            line = formatter.format(alias, *map(protect, pargs), **keywords)
         except (IndexError, KeyError, ValueError) as e:
             logger.error(f"Error {e}")
             return contact, scope, True
@@ -1433,7 +1477,7 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
         line = line[2:].strip()
         try:
             fp, mcline = split_first_token(line)
-            fp = os.path.expanduser(fp)
+            fp = os.path.expanduser(expand(fp))
             with open(fp, "a") as file:
                 (new_contact, new_scope, last_ack) = await process_redirected_line(mc, mcline, contact, scope, prev_contact, prev_scope, json_output=json_output, sink=file)
         except ValueError:
@@ -1445,7 +1489,7 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
         line = line[1:].strip()
         try:
             fp, mcline = split_first_token(line)
-            fp = os.path.expanduser(fp)
+            fp = os.path.expanduser(expand(fp))
             with open(fp, "w") as file:
                 (new_contact, new_scope, last_ack) = await process_redirected_line(mc, mcline, contact, scope, prev_contact, prev_scope, json_output=json_output, sink=file)
         except ValueError:
@@ -1457,7 +1501,7 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
         line = line[1:].strip()
         try:
             pcom, mcline = split_first_token(line)
-            with subprocess.Popen(shlex.split(pcom, posix=True), stdin=subprocess.PIPE, stdout=sink if stream else subprocess.PIPE, text=True) as process:
+            with subprocess.Popen(program_args(pcom), stdin=subprocess.PIPE, stdout=sink if stream else subprocess.PIPE, text=True) as process:
                 (new_contact, new_scope, last_ack) = await process_redirected_line(mc, mcline, contact, scope, prev_contact, prev_scope, json_output=json_output, sink=process.stdin)
                 if not stream:
                     process.stdin.close()
@@ -1479,16 +1523,24 @@ async def process_redirected_line(mc, line, contact=None, scope="*", prev_contac
                 key = ""
                 line = line[2:].strip()
             else:
-                key = line[1:].split("|", 1)[0].strip()
+                key = line[1:].split("|", 1)[0]
                 line = line[1:].split("|", 1)[1].strip()
 
+            # <names;separator| : both parts are optional
+            key, _, sep = key.partition(";")
+            key, sep = key.strip(), sep or None
+
             pcom, mcline = split_first_token(line)
-            res = subprocess.run(shlex.split(pcom, posix=True), capture_output=True, text=True)
-            replacement = res.stdout.strip()
+            res = subprocess.run(program_args(pcom), capture_output=True, text=True)
+            replacement = res.stdout
             if key == "":
-                mcline = formatter.format(mcline,replacement)
+                mcline = formatter.format(mcline, *split_output(mcline, replacement, sep))
             else:
-                keywords = {key: replacement}
+                names = [n.strip() for n in key.split(",")]
+                if len(names) > 1: # <p,q| : one field of the output per name
+                    keywords = dict(zip(names, split_fields(replacement, len(names), sep)))
+                else:
+                    keywords = {key: protect(replacement.strip())}
                 mcline = formatter.format(mcline, **keywords)
             (new_contact, new_scope, last_ack) = await process_redirected_line(mc, mcline, contact, scope, prev_contact, prev_scope, json_output=json_output, sink=sink)
         except IndexError as e:
@@ -1573,8 +1625,9 @@ async def process_line(mc, line, contact=None, scope="*", prev_contact=None, pre
         if '%' in dest and scope!=None :
             dest_scope = dest.split("%")[-1]
             dest = dest[:-len(dest_scope)-1]
-        elif dest in SCOPES.keys():
-            dest_scope = SCOPES[dest]
+        elif expand(dest) in SCOPES.keys():
+            dest_scope = SCOPES[expand(dest)]
+        dest = expand(dest)
         nc = await get_contact_from_arg(mc, dest)
         if nc is None:
             if dest == "public" :
@@ -2074,7 +2127,7 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
 
     await mc.ensure_contacts()
 
-    filters = contact_filter.split(",")
+    filters = expand(contact_filter).split(",")
     for f in filters:
         if f == "all":
             pass
@@ -2188,6 +2241,7 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
     return
 
 async def send_cmd (mc, contact, cmd) :
+    cmd = expand(cmd)
     res = await mc.commands.send_cmd(contact, cmd)
     if not res is None and not res.type == EventType.ERROR:
         res.payload["expected_ack"] = res.payload["expected_ack"].hex()
@@ -2203,6 +2257,7 @@ async def send_cmd (mc, contact, cmd) :
     return res
 
 async def send_chan_msg(mc, nb, msg):
+    msg = expand(msg)
     res = await mc.commands.send_chan_msg(nb, msg)
     if not res is None and not res.type == EventType.ERROR:
         sent = res.payload.copy()
@@ -2222,6 +2277,7 @@ async def send_chan_msg(mc, nb, msg):
     return res
 
 async def send_msg (mc, contact, msg) :
+    msg = expand(msg)
     res = await mc.commands.send_msg(contact, msg)
     if not res is None and not res.type == EventType.ERROR:
         res.payload["expected_ack"] = res.payload["expected_ack"].hex()
@@ -2237,6 +2293,7 @@ async def send_msg (mc, contact, msg) :
     return res
 
 async def msg_ack (mc, contact, msg) :
+    msg = expand(msg)
     timeout = 0 if not isinstance(contact, dict) or not 'timeout' in contact\
         else contact['timeout']
     res = await mc.commands.send_msg_with_retry(contact, msg,
@@ -2261,6 +2318,8 @@ msg_ack.flood_after=2
 msg_ack.max_flood_attempts=1
 
 async def set_scope (mc, scope) :
+    if scope is not None:
+        scope = expand(scope)
     if not set_scope.has_scope:
         return None
 
@@ -2334,6 +2393,7 @@ async def set_channel (mc, chan, name, key=None):
     return info
 
 async def get_channel_by_name (mc, name):
+    name = expand(name)
     if not hasattr(mc, 'channels') :
         await get_channels(mc)
 
@@ -2501,6 +2561,7 @@ async def print_disc_trace_to (mc, contact, json_output=False, sink=sys.stdout, 
 
 
 async def get_contact_from_arg(mc, arg):
+    arg = expand(arg)
     contact = None
     await mc.ensure_contacts()
 
@@ -2515,7 +2576,7 @@ async def get_contact_from_arg(mc, arg):
 
     return contact
 
-async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
+async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
     """ process next command
         returns (following, output_str)
     """
@@ -2525,10 +2586,15 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
     output_str = ""
     try :
         argnum = 0
+        cmds = [expand(c) for c in raw]
+
+        if TOKEN_RE.search(raw[0]):
+            logger.error(f"An external value cannot be used as a command: {cmds[0]!r}")
+            return ([], output_str) # stop here, without falling back to cli
 
         if cmds[0].startswith("?") : # get some help
             get_help_for(cmds[0][1:], context="line")
-            return (cmds[argnum+1:], output_str)
+            return (raw[argnum+1:], output_str)
 
         if cmds[0].startswith(".") : # override json_output
             json_output = True
@@ -2627,7 +2693,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
 
             case "apply_to"|"at":
                 argnum = 2
-                await apply_command_to_contacts(mc, cmds[1], cmds[2], json_output=json_output, sink=sink)
+                await apply_command_to_contacts(mc, cmds[1], raw[2], json_output=json_output, sink=sink)
 
             case "set":
                 argnum = 2
@@ -4587,6 +4653,8 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     argnum = 2
                     if cmds[2] == "":
                         ALIASES.pop(cmds[1], None)
+                    elif TOKEN_RE.search(raw[2]):
+                        logger.error("Cannot define an alias from an external value")
                     elif not cmds[1][:1].isalnum():
                         logger.error("Alias key must start with a letter or digit")
                     else:
@@ -4638,7 +4706,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     if not htype in ["msgs", "rxlog", "chan_data", "telemetry"]:
                         raise ValueError (f"Unknown handler type {htype}")
                     process = await asyncio.create_subprocess_exec(
-                        *shlex.split(cmd, posix=True),
+                        *program_args(raw[2]),
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT,
@@ -4775,7 +4843,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     timer = {}
                     timer["id"] = LAST_TIMER_ID
                     timer["secs"] = parse_duration(args[0])
-                    timer["cmd"] = args[1]
+                    timer["cmd"] = raw[argnum]
                     timer["scope"] = t_scope
                     timer["contact"] = t_contact
                     timer["json"] = t_json
@@ -4797,7 +4865,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 timer = TIMERS.pop(nb, None)
                 if timer is None:
                     logger.error(f"No timer {nb} (unknown, cancelled or already finished)")
-                    return (cmds[argnum+1:], output_str)
+                    return (raw[argnum+1:], output_str)
                 timer["task"].cancel()
                 try:
                     await timer["task"]
@@ -4809,7 +4877,8 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                     output_str += f"Cancelled timer {nb} of cmd {timer['cmd']}{end}"
 
             case "timers":
-                output_str += json.dumps(TIMERS, default=str)+end
+                shown = {k: {**t, "cmd": expand(t["cmd"])} for k, t in TIMERS.items()}
+                output_str += json.dumps(shown, default=str)+end
 
             case "chat" | "im" | "interactive":
                 # kept for retrocompatibility, but this is now not 
@@ -4821,7 +4890,7 @@ async def next_cmd(mc, cmds, json_output=False, sink=sys.stdout, end="\n"):
                 return (None, output_str)
 
         logger.debug(f"cmd {cmds[0:argnum+1]} processed ...")
-        return (cmds[argnum+1:], output_str)
+        return (raw[argnum+1:], output_str)
 
     except IndexError:
         logger.error("Error in parameters")

@@ -181,8 +181,14 @@ You can redirect output of a command using `>`, `>>` or `|` symbols at the start
 - `>>`: redirects to the file in append mode
 - `|`: redirects to the input of shell command (pipe)
 
-You can also do the other way around and use a shell script or command into a meshcore command, this is done prefixing with `<|` (for input pipe). Use `{}` or `{0}` as defaultplaceholder in your meshcli line to replace with the output of the shell command, you can specify your own key between `<` and `|` (and chain the input pipes) so
+You can also do the other way around and use the output of a shell script or command in a meshcore command, this is done by prefixing the line with `<|` (for input pipe), followed by the shell command (between quotes if it contains spaces) and the meshcli line. Use `{}` or `{0}` as default placeholder in your meshcli line, it will be replaced with the output of the shell command. You can also specify your own key between `<` and `|` (and chain the input pipes):
 - `<name| whoami set name {name}`: will give your unix username to your node
+
+A single placeholder gets the whole output as one argument. To get several values from one command, use several placeholders: the output is split on whitespace and the last one gets the remainder.
+- `<| "uname -sn" echo "{1} runs {0}"`: evaluates the `uname` command and separates host from os.
+
+Another separator can be given after a `;`, it can be any string not containing `|` (empty fields are then kept):
+- `<day,time;_| "date +%A_%H:%M" echo "{day} at {time}"`: splits the output of `date` on `_`
 
 If you start the line with `.` it activates `json_output` for this execution, letting you output json for feeding `jq`.
 
