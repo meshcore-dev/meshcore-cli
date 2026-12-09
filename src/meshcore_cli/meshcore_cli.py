@@ -4805,11 +4805,15 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                     output_str += json.dumps({"focus": process_event_message.focus,
                                               "unread": entries}) + end
                 else:
-                    lines = ["Focus mode" if process_event_message.focus else "Muted recipients"]
                     if not entries:
-                        lines.append(" No unread messages" if process_event_message.focus
-                                     else " No muted recipient")
-                    lines += [f" {e['name']} ({e['key']}): {e['unread']}" for e in entries]
+                        if process_event_message.focus:
+                            lines = ["Focus mode"]
+                            lines += [" No unread messages"]
+                        else:
+                            lines = ["No muted recipient"]
+                    else:
+                        lines = ["Focus mode" if process_event_message.focus else "Muted recipients"]
+                        lines += [f" {e['name']} ({e['key']}): {e['unread']}" for e in entries]
                     output_str += "\n".join(lines) + end # end only after the last line
 
             case "echo" : # prints arg to output, for debug purposes mainly
