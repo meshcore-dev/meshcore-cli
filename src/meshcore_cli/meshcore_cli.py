@@ -14,6 +14,7 @@ import serial.tools.list_ports
 import traceback
 import subprocess
 import math
+from types import SimpleNamespace
 from prompt_toolkit.shortcuts import PromptSession
 from prompt_toolkit.shortcuts import CompleteStyle
 from prompt_toolkit.completion import NestedCompleter, PathCompleter, Completer, Completion
@@ -410,6 +411,49 @@ class SafeFormatter(string.Formatter):
 
 formatter = SafeFormatter()
 
+def chat_key(x):
+    """ key of the contact/channel a msg payload or a contact dict refers to """
+    if x is None:
+        return None
+    if "channel_idx" in x or "chan_nb" in x:
+        return f"ch{x.get('channel_idx', x.get('chan_nb'))}"
+    return (x.get("pubkey_prefix") or x.get("public_key") or "")[:12] or None
+
+def hidden(k):
+    return k is not None and k != process_event_message.current \
+        and (process_event_message.focus or k in process_event_message.muted)
+
+def unread_dir(mc):
+    return f"{MCCLI_CONFIG_DIR}{mc.self_info['name']}.unread/"
+
+async def flush_unread(mc, json_output=False):
+    """ displays (and removes) stored msgs that are not hidden anymore """
+    msgs = []
+    d = unread_dir(mc)
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        if n.endswith(".jsonl") and not hidden(n[:-6]):
+            with open(d + n) as f:
+                msgs += [json.loads(l) for l in f]
+            os.remove(d + n)
+    msgs.sort(key=lambda m: m.get("sender_timestamp", 0))
+    out = ""
+    for m in msgs:
+        out += await process_event_message(mc, SimpleNamespace(type=None, payload=m), json_output)
+    return out
+
+async def get_chat_key(mc, name):
+    """ contact or channel name (or chN) -> key, None if not found """
+    ct = await get_contact_from_arg(mc, name)
+    if ct is not None:
+        return chat_key(ct)
+    name = expand(name)
+    if name == "public":
+        return "ch0"
+    if re.fullmatch(r"ch\d+", name):
+        return name
+    ch = await get_channel_by_name(mc, name)
+    return None if ch is None else f"ch{ch['channel_idx']}"
+
 async def process_event_message(mc, ev, json_output, end="\n"):
     """ display incoming message
     """
@@ -422,6 +466,10 @@ async def process_event_message(mc, ev, json_output, end="\n"):
     elif ev.type == EventType.ERROR:
         logger.error(f"Error retrieving messages: {ev.payload}")
         return output_str
+    elif hidden(chat_key(ev.payload)): # muted or not focused, keep it for later
+        os.makedirs(unread_dir(mc), exist_ok=True)
+        with open(f"{unread_dir(mc)}{chat_key(ev.payload)}.jsonl", "a") as f:
+            f.write(json.dumps(ev.payload) + "\n")
     elif json_output :
         output_str += json.dumps(ev.payload) + end
     else :
@@ -534,6 +582,9 @@ process_event_message.color=True
 process_event_message.last_node=None
 process_event_message.display_channel_data=True
 process_event_message.timestamp=""
+process_event_message.muted=set()
+process_event_message.focus=False
+process_event_message.current=None
 
 async def handle_log_rx(event):
     mc = handle_log_rx.mc
@@ -841,6 +892,9 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "floodadv" : None,
         "cli" : None,
         "msg" : contact_list,
+        "mute" : to_list,
+        "unmute" : to_list,
+        "focus" : None,
         "wait_ack" : None,
         "time" : None,
         "clock" : {"sync" : None},
@@ -1273,6 +1327,10 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
     await get_contacts(mc, anim=True)
     await get_channels(mc, anim=True)
 
+    # display stored msgs that are not hidden (after cmds, before sync)
+    process_event_message.current = chat_key(contact)
+    print(await flush_unread(mc, json_output), end="")
+
     # Call sync_msg before going further so there is no issue when scrolling
     # long list of msgs
     await process_cmds(mc, ["sync_msgs"], json_output=json_output, sink=sink)
@@ -1426,6 +1484,8 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
             if new_contact != contact :
                 prev_contact = contact
                 contact = new_contact
+                process_event_message.current = chat_key(contact)
+                print(await flush_unread(mc, json_output), end="")
 
             if new_scope != scope :
                 prev_scope = scope
@@ -4634,6 +4694,22 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
             case "msgs_subscribe" | "ms" :
                 await subscribe_to_msgs(mc, json_output=json_output)
 
+            case "mute" | "unmute" :
+                argnum = 1
+                k = await get_chat_key(mc, cmds[1]) if len(cmds) > 1 else None
+                if k is None:
+                    logger.error(f"Unknown contact or channel for {cmd}")
+                elif cmd == "mute":
+                    process_event_message.muted.add(k)
+                else:
+                    process_event_message.muted.discard(k)
+                    output_str += await flush_unread(mc, json_output)
+
+            case "focus" : # only display msgs from current contact
+                process_event_message.focus = not process_event_message.focus
+                if not process_event_message.focus:
+                    output_str += await flush_unread(mc, json_output)
+
             case "echo" : # prints arg to output, for debug purposes mainly
                 argnum = 1
                 output_str += cmds[1] + end
@@ -4974,6 +5050,9 @@ def command_help():
     wait_msg               : wait for a message and read it         wm
     sync_msgs              : gets all unread msgs from the node     sm
     msgs_subscribe         : display msgs as they arrive            ms
+    mute <contact|chan>    : hide its msgs, kept until unmute or "to"
+    unmute <contact|chan>  : display kept msgs and stop muting
+    focus                  : toggle, only show msgs of current contact
     get_channels           : prints all channel info
     get_channel <n>        : get info for channel (by number or name)
     set_channel n nm [k]   : set channel info (nb, name, key)
