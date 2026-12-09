@@ -107,9 +107,12 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     wait_msg               : wait for a message and read it         wm
     sync_msgs              : gets all unread msgs from the node     sm
     msgs_subscribe         : display msgs as they arrive            ms
-    mute &lt;contact|chan&gt;    : hide its msgs, kept until unmute or "to"
-    unmute &lt;contact|chan&gt;  : display kept msgs and stop muting
-    focus                  : toggle, only show msgs of current contact
+    mute [contact|chan]    : hide its msgs, kept until unmute or "to"
+                             without arg, lists muted contacts/channels
+    unmute [contact|chan]  : display kept msgs and stop muting
+                             without arg, unmutes all
+    focus                  : only show msgs of current contact
+    unfocus                : shows msgs for all unmuted contacts
     get_channels           : prints all channel info
     get_channel &lt;n&gt;        : get info for channel (by number or name)
     set_channel n nm k     : set channel info (nb, name, key)

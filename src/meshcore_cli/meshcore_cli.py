@@ -895,6 +895,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "mute" : to_list,
         "unmute" : to_list,
         "focus" : None,
+        "unfocus" : None,
         "wait_ack" : None,
         "time" : None,
         "clock" : {"sync" : None},
@@ -971,6 +972,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
             "coords" : None,
             "private_key": None,
             "print_snr" : {"on":None, "off": None},
+            "focus" : {"on":None, "off": None, "toggle": None},
             "print_timestamp" : {"on":None, "off": None, "%Y:%M":None},
             "json_msgs" : {"on":None, "off": None},
             "color" : {"on":None, "off":None},
@@ -1032,6 +1034,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
             "lon":None,
             "private_key":None,
             "print_snr":None,
+            "focus":None,
             "print_timestamp":None,
             "json_msgs":None,
             "color":None,
@@ -2793,6 +2796,17 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         process_event_message.timestamp = cmds[2]
                         if json_output :
                             output_str += json.dumps({"cmd" : cmds[1], "param" : cmds[2]})+end
+                    case "focus" :
+                        if cmds[2] == "toggle":
+                            process_event_message.focus = not process_event_message.focus
+                            if json_output :
+                                output_str += json.dumps({"focus" : process_event_message.focus})+end
+                            else:
+                                output_str += f"focus: {'on' if process_event_message.focus else 'off'}{end}"
+                        else:
+                            process_event_message.focus = (cmds[2] == "on") or (cmds[2] == "1")
+                        if not process_event_message.focus:
+                            output_str += await flush_unread(mc, json_output)
                     case "print_snr" :
                         process_event_message.print_snr = (cmds[2] == "on")
                         if json_output :
@@ -3134,6 +3148,11 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                             output_str += json.dumps({"print_new_contacts" : handle_new_contact.print_new_contacts})+end
                         else:
                             output_str += f"{'on' if handle_new_contact.print_new_contacts else 'off'}{end}"
+                    case "focus":
+                        if json_output :
+                            output_str += json.dumps({"focus" : process_event_message.focus})+end
+                        else:
+                            output_str += f"{'on' if process_event_message.focus else 'off'}{end}"
                     case "print_snr":
                         if json_output :
                             output_str += json.dumps({"print_snr" : process_event_message.print_snr})+end
@@ -4694,21 +4713,53 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
             case "msgs_subscribe" | "ms" :
                 await subscribe_to_msgs(mc, json_output=json_output)
 
-            case "mute" | "unmute" :
-                argnum = 1
-                k = await get_chat_key(mc, cmds[1]) if len(cmds) > 1 else None
-                if k is None:
-                    logger.error(f"Unknown contact or channel for {cmd}")
-                elif cmd == "mute":
-                    process_event_message.muted.add(k)
+            case "mute":
+                if len(cmds) < 2: # no arg, list muted
+                    await mc.ensure_contacts()
+                    await get_channels(mc)
+                    muted = []
+                    for k in sorted(process_event_message.muted):
+                        if k.startswith("ch"):
+                            name = next((c["channel_name"] for c in mc.channels if f"ch{c['channel_idx']}" == k), k)
+                        else:
+                            ct = mc.get_contact_by_key_prefix(k)
+                            name = ct["adv_name"] if ct else k
+                        muted.append({"key" : k, "name" : name})
+                    if json_output :
+                        output_str += json.dumps(muted)+end
+                    else:
+                        for m in muted:
+                            output_str += f"{m['name']} ({m['key']}){end}"
                 else:
-                    process_event_message.muted.discard(k)
+                    argnum = 1
+                    k = await get_chat_key(mc, cmds[1]) if len(cmds) > 1 else None
+                    if k is None:
+                        logger.error(f"Unknown contact or channel for {cmd}")
+                    else:
+                        process_event_message.muted.add(k)
+
+            case "unmute":
+                if len(cmds) < 2: # no arg, list muted
+                    output_str += "Unmuting all contacts" + end
+                    process_event_message.muted.clear()
                     output_str += await flush_unread(mc, json_output)
+                else:
+                    argnum = 1
+                    k = await get_chat_key(mc, cmds[1]) if len(cmds) > 1 else None
+                    if k is None:
+                        logger.error(f"Unknown contact or channel for {cmd}")
+                    else:    
+                        process_event_message.muted.discard(k)
+                        output_str += await flush_unread(mc, json_output)
 
             case "focus" : # only display msgs from current contact
-                process_event_message.focus = not process_event_message.focus
-                if not process_event_message.focus:
-                    output_str += await flush_unread(mc, json_output)
+                if process_event_message.focus and not json_output:
+                    output_str += "Already focused" + end
+                process_event_message.focus = True
+
+            case "unfocus" : # quit focus mode
+                process_event_message.focus = False
+                output_str += await flush_unread(mc, json_output)
 
             case "echo" : # prints arg to output, for debug purposes mainly
                 argnum = 1
@@ -5050,9 +5101,12 @@ def command_help():
     wait_msg               : wait for a message and read it         wm
     sync_msgs              : gets all unread msgs from the node     sm
     msgs_subscribe         : display msgs as they arrive            ms
-    mute <contact|chan>    : hide its msgs, kept until unmute or "to"
-    unmute <contact|chan>  : display kept msgs and stop muting
-    focus                  : toggle, only show msgs of current contact
+    mute [contact|chan]    : hide its msgs, kept until unmute or "to"
+                             without arg, lists muted contacts/channels
+    unmute [contact|chan]  : display kept msgs and stop muting
+                             without arg, unmutes all
+    focus                  : only show msgs of current contact
+    unfocus                : show msgs for all unmuted contacts
     get_channels           : prints all channel info
     get_channel <n>        : get info for channel (by number or name)
     set_channel n nm [k]   : set channel info (nb, name, key)
@@ -5205,6 +5259,7 @@ add_discovered [-n<name>] [-a] <pubkey_prefix>
     tx                 : tx power
     private_key        : private key of the node
     print_snr          : snr display in messages
+    focus              : focus mode (on/off)
     print_adverts      : display adverts as they come
     print_new_contacts : display new pending contacts when available
     print_path_updates : display path updates as they come
@@ -5244,6 +5299,7 @@ add_discovered [-n<name>] [-a] <pubkey_prefix>
   display:
     print_timestamp <on/off/fmt>: toggle printing of timestamp, can be strftime format
     print_snr <on/off>          : toggle snr display in messages
+    focus <on/off/1/0/toggle>   : only show msgs of current contact
     print_adverts <on/off>      : display adverts as they come
     print_new_contacts <on/off> : display new pending contacts when available
     print_path_updates <on/off> : display path updates as they come
