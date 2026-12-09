@@ -430,16 +430,46 @@ async def flush_unread(mc, json_output=False):
     """ displays (and removes) stored msgs that are not hidden anymore """
     msgs = []
     d = unread_dir(mc)
+    counts = unread_counts(mc)
     for n in os.listdir(d) if os.path.isdir(d) else []:
         if n.endswith(".jsonl") and not hidden(n[:-6]):
             with open(d + n) as f:
                 msgs += [json.loads(l) for l in f]
             os.remove(d + n)
+            counts.pop(n[:-6], None)
     msgs.sort(key=lambda m: m.get("sender_timestamp", 0))
     out = ""
     for m in msgs:
         out += await process_event_message(mc, SimpleNamespace(type=None, payload=m), json_output)
     return out
+
+def unread_counts(mc, reload=False):
+    if reload or process_event_message.unread is None:
+        counts = {}
+        d = unread_dir(mc)
+        for n in os.listdir(d) if os.path.isdir(d) else []:
+            if n.endswith(".jsonl"):
+                with open(d + n) as f:
+                    counts[n[:-6]] = sum(1 for l in f if l.strip())
+        process_event_message.unread = counts
+    return process_event_message.unread
+
+def unread_indicator():
+    n = sum(v for k, v in (process_event_message.unread or {}).items() if hidden(k))
+    indicator = ""
+    if process_event_message.focus:
+        indicator += f"F{'/' if n>0 else ''}"
+    if n:
+        indicator += f"{n}"
+    return "[" + indicator + "]" if indicator else ""
+
+def chat_name(mc, k):
+    """ chat key -> displayable name of the contact/channel, the key if unknown """
+    if k.startswith("ch"):
+        return next((c["channel_name"] for c in getattr(mc, "channels", [])
+                     if f"ch{c['channel_idx']}" == k), k)
+    ct = mc.get_contact_by_key_prefix(k)
+    return ct["adv_name"] if ct else k
 
 async def get_chat_key(mc, name):
     """ contact or channel name (or chN) -> key, None if not found """
@@ -467,9 +497,11 @@ async def process_event_message(mc, ev, json_output, end="\n"):
         logger.error(f"Error retrieving messages: {ev.payload}")
         return output_str
     elif hidden(chat_key(ev.payload)): # muted or not focused, keep it for later
+        counts = unread_counts(mc) # load before writing, so the new msg is not counted twice
         os.makedirs(unread_dir(mc), exist_ok=True)
         with open(f"{unread_dir(mc)}{chat_key(ev.payload)}.jsonl", "a") as f:
             f.write(json.dumps(ev.payload) + "\n")
+        counts[chat_key(ev.payload)] = counts.get(chat_key(ev.payload), 0) + 1
     elif json_output :
         output_str += json.dumps(ev.payload) + end
     else :
@@ -583,6 +615,7 @@ process_event_message.last_node=None
 process_event_message.display_channel_data=True
 process_event_message.timestamp=""
 process_event_message.muted=set()
+process_event_message.unread=None
 process_event_message.focus=False
 process_event_message.current=None
 
@@ -896,6 +929,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "unmute" : to_list,
         "focus" : None,
         "unfocus" : None,
+        "unread" : None,
         "wait_ack" : None,
         "time" : None,
         "clock" : {"sync" : None},
@@ -1379,6 +1413,7 @@ Some cmds have an help accessible with ?<cmd>. Do ?[Tab] to get a list.
                 prompt = f"{ANSI_INVERT}"
 
             prompt = prompt + f"{ANSI_BGRAY}"
+            prompt += unread_indicator()
             prompt = prompt + f"{mc.self_info['name']}"
             if contact is None: # display scope
                 if not scope is None and scope != "" :
@@ -4719,17 +4754,11 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                     await get_channels(mc)
                     muted = []
                     for k in sorted(process_event_message.muted):
-                        if k.startswith("ch"):
-                            name = next((c["channel_name"] for c in mc.channels if f"ch{c['channel_idx']}" == k), k)
-                        else:
-                            ct = mc.get_contact_by_key_prefix(k)
-                            name = ct["adv_name"] if ct else k
-                        muted.append({"key" : k, "name" : name})
+                        muted.append({"key" : k, "name" : chat_name(mc, k)})
                     if json_output :
                         output_str += json.dumps(muted)+end
-                    else:
-                        for m in muted:
-                            output_str += f"{m['name']} ({m['key']}){end}"
+                    elif muted:
+                        output_str += "\n".join(f"{m['name']} ({m['key']})" for m in muted) + end
                 else:
                     argnum = 1
                     k = await get_chat_key(mc, cmds[1]) if len(cmds) > 1 else None
@@ -4760,6 +4789,28 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
             case "unfocus" : # quit focus mode
                 process_event_message.focus = False
                 output_str += await flush_unread(mc, json_output)
+
+            case "unread" : # lists hidden contacts/channels with their unread count
+                await mc.ensure_contacts()
+                await get_channels(mc)
+                counts = unread_counts(mc, reload=True) # explicit cmd: resync with files
+                if process_event_message.focus:
+                    # focus: everything but current is hidden, only list those with msgs
+                    keys = [k for k, n in counts.items() if n > 0 and hidden(k)]
+                else:
+                    keys = sorted(process_event_message.muted | {k for k in counts if hidden(k)})
+                entries = [{"key": k, "name": chat_name(mc, k), "unread": counts.get(k, 0)} for k in keys]
+                entries.sort(key=lambda e: (-e["unread"], e["name"].lower()))
+                if json_output:
+                    output_str += json.dumps({"focus": process_event_message.focus,
+                                              "unread": entries}) + end
+                else:
+                    lines = ["Focus mode" if process_event_message.focus else "Muted recipients"]
+                    if not entries:
+                        lines.append(" No unread messages" if process_event_message.focus
+                                     else " No muted recipient")
+                    lines += [f" {e['name']} ({e['key']}): {e['unread']}" for e in entries]
+                    output_str += "\n".join(lines) + end # end only after the last line
 
             case "echo" : # prints arg to output, for debug purposes mainly
                 argnum = 1
@@ -5107,6 +5158,7 @@ def command_help():
                              without arg, unmutes all
     focus                  : only show msgs of current contact
     unfocus                : show msgs for all unmuted contacts
+    unread                 : gets unread message number for muted ct
     get_channels           : prints all channel info
     get_channel <n>        : get info for channel (by number or name)
     set_channel n nm [k]   : set channel info (nb, name, key)

@@ -113,6 +113,7 @@ Commands are given after arguments, they can be chained and some have shortcuts.
                              without arg, unmutes all
     focus                  : only show msgs of current contact
     unfocus                : shows msgs for all unmuted contacts
+    unread                 : gets unread message number for muted ct
     get_channels           : prints all channel info
     get_channel &lt;n&gt;        : get info for channel (by number or name)
     set_channel n nm k     : set channel info (nb, name, key)
