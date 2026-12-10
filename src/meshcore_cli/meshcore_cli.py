@@ -4634,22 +4634,25 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                 output_str += await process_event_message(mc, res, json_output)
 
             case "sync_msgs" | "sm":
-                ret = "first run"
                 first = True
                 if json_output :
                     output_str += "["
                     endc=""
                 else:
                     endc="\n"
-                while ret != "":
+                while True:
                     res = await mc.commands.get_msg()
                     logger.debug(res)
-                    if res.type != EventType.NO_MORE_MSGS:
+                    # stop on event type, not on empty output : a muted msg displays nothing
+                    if res is None or res.type in (EventType.NO_MORE_MSGS, EventType.ERROR):
+                        output_str += await process_event_message(mc, res, json_output, end=endc)
+                        break
+                    ret = await process_event_message(mc, res, json_output, end=endc)
+                    if ret != "": # nothing for hidden msgs, and no stray json separator
                         if not first and json_output :
                             output_str += ",\n"
-                    ret = await process_event_message(mc, res, json_output, end=endc)
-                    output_str += ret
-                    first = False
+                        output_str += ret
+                        first = False
                 if json_output :
                     output_str += f"]{end}"
 
