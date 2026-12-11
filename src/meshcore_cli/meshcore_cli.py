@@ -530,6 +530,9 @@ async def process_event_message(mc, ev, json_output, end="\n"):
         if "SNR" in data and process_event_message.print_snr:
             path_str = path_str + f",{data['SNR']}dB"
 
+        if process_event_message.print_scope and 'scope' in data and data['scope']:
+            path_str = path_str + f",{data['scope']}"
+
         if ('type' in data and data['type'] == "PRIV") :
             ct = mc.get_contact_by_key_prefix(data['pubkey_prefix'])
             if ct is None:
@@ -618,6 +621,7 @@ process_event_message.muted=set()
 process_event_message.unread=None
 process_event_message.focus=False
 process_event_message.current=None
+process_event_message.print_scope=False
 
 async def handle_log_rx(event):
     mc = handle_log_rx.mc
@@ -991,6 +995,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "apply_to": None,
         "at": None,
         "scope": None,
+        "add_known_scopes": None,
         "send_raw": None,
         "gps" : {"on":None,"off":None,"sync":None,"once":None,"diag":None,"fix":None,"fix_stats":None,"period":None,
         },
@@ -1006,6 +1011,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
             "coords" : None,
             "private_key": None,
             "print_snr" : {"on":None, "off": None},
+            "print_scope" : {"on":None, "off": None},
             "focus" : {"on":None, "off": None, "toggle": None},
             "print_timestamp" : {"on":None, "off": None, "%Y:%M":None},
             "json_msgs" : {"on":None, "off": None},
@@ -1068,6 +1074,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
             "lon":None,
             "private_key":None,
             "print_snr":None,
+            "print_scope":None,
             "focus":None,
             "print_timestamp":None,
             "json_msgs":None,
@@ -2842,6 +2849,10 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                             process_event_message.focus = (cmds[2] == "on") or (cmds[2] == "1")
                         if not process_event_message.focus:
                             output_str += await flush_unread(mc, json_output)
+                    case "print_scope" :
+                        process_event_message.print_scope = (cmds[2] == "on")
+                        if json_output :
+                            output_str += json.dumps({"cmd" : cmds[1], "param" : cmds[2]})+end
                     case "print_snr" :
                         process_event_message.print_snr = (cmds[2] == "on")
                         if json_output :
@@ -3193,6 +3204,11 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                             output_str += json.dumps({"print_snr" : process_event_message.print_snr})+end
                         else:
                             output_str += f"{'on' if process_event_message.print_snr else 'off'}{end}"
+                    case "print_scope":
+                        if json_output :
+                            output_str += json.dumps({"print_scope" : process_event_message.print_scope})+end
+                        else:
+                            output_str += f"{'on' if process_event_message.print_scope else 'off'}{end}"
                     case "name":
                         await mc.commands.send_appstart()
                         if json_output :
@@ -3496,6 +3512,14 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                 res = await set_scope(mc, cmds[1])
                 if res is None:
                     output_str += f"Error while setting scope{end}"
+
+            case "add_known_scopes":
+                argnum = 1 # scopes to add, separated by a comma
+                scopes = cmds[1].split(',')
+                for s in scopes:
+                    if not s.startswith('#'):
+                        s = '#' + s
+                    mc.add_known_scope(s)
 
             case "reboot" :
                 res = await mc.commands.reboot()
