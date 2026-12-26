@@ -18,9 +18,10 @@ Note: work on a v2 is underway, see [mccli2](https://github.com/fdlamotte/mccli2
 
 ## Install
 
-Meshcore-cli depends on the [python meshcore](https://github.com/meshcore-dev/meshcore_py) package. You can install both via `pip` or `pipx` using the command:
+Meshcore-cli depends on the [python meshcore](https://github.com/meshcore-dev/meshcore_py) package. You can install both via `pip` or `pipx` using either of the commands:
 
 <pre>
+$ pip install meshcore-cli
 $ pipx install meshcore-cli
 </pre>
 
@@ -29,7 +30,7 @@ It will install you `meshcore-cli` and `meshcli`, which is an alias to the forme
 You can use the flake under [nix](https://nixos.org/):
 
 <pre>
-$ nix run github:meshcore-dev/meshcore-cli#meshcore-cli
+$ nix --extra-experimental-features 'nix-command flakes' run github:meshcore-dev/meshcore-cli#meshcore-cli
 </pre>
 
 If you want meshcore-cli to remember last BLE device, you should have some `$HOME/.config/meshcore` where configuration for meschcore-cli will be stored (if not it will use first device it finds).
