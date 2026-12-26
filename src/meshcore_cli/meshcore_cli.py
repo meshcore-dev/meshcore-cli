@@ -984,6 +984,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "req_binary" : contact_list,
         "req_mma" : contact_list,
         "req_owner" : contact_list,
+        "req_owner_info" : contact_list,
         "req_regions" : contact_list,
         "req_clock" : contact_list,
         "self_telemetry" : None,
@@ -1211,6 +1212,7 @@ def make_completion_dict(contacts, pending=None, to=None, channels=None):
         "discover.neighbors": None,
         "req_acl":None,
         "req_owner" :None,
+        "req_owner_info" : None,
         "req_regions" :None,
         "req_clock" :None,
         "setperm":contact_list,
@@ -2044,6 +2046,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             line.startswith("req_telemetry") or line == "rt" or line.startswith("rt ") or\
             line.startswith("req_regions") or line == "rr" or line.startswith("rr ") or\
             line.startswith("req_owner") or line == "ro" or line.startswith("ro ") or\
+            line == "roi" or line.startswith("roi ") or\
             line.startswith("req_clock") or\
             line.startswith("req_acl") or line == "ra" or line.startswith("ra ") or\
             line.startswith("path ") or line == "path" or\
@@ -3986,6 +3989,31 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                             else:
                                 output_str += f"{res['name']} is owned by {res['owner']}{end}"
 
+            case "req_owner_info"|"roi":
+                argnum = 1
+                contact = await get_contact_from_arg(mc, cmds[1])
+                if contact is None:
+                    if json_output :
+                        output_str += json.dumps({"error" : "unknown contact"})+end
+                    else:
+                        output_str += f"Unknown contact {cmds[1]}{end}"
+                else:
+                    timeout = 0 if not "timeout" in contact else contact["timeout"]
+                    res = await mc.commands.req_owner_info_sync(contact, timeout)
+                    if res is None :
+                        if json_output :
+                            output_str += json.dumps({"error" : "Getting data"})+end
+                        else:
+                            output_str += "Error getting data" + end
+                    else :
+                        if json_output:
+                            output_str += json.dumps(res)+end
+                        else:
+                            output_str += f"{res['name']} runs firmware {res['firmware_version']}"
+                            if res["owner"]:
+                                output_str += f", owned by {res['owner']}"
+                            output_str += end
+
             case "req_clock":
                 argnum = 1
                 await mc.ensure_contacts()
@@ -5229,6 +5257,7 @@ def command_help():
     unsub_telemetry c      : unsubscribe to pushed telemetry
     req_regions <ct>       : prints regions from repeater           rr
     req_owner <ct>         : prints owner for a repeater            ro
+    req_owner_info <ct>    : prints firmware, name, owner (login)   roi
     req_clock <ct>         : prints repeater timestamp (for sync)
     req_mma <ct>           : requests min/max/avg for a sensor      rm
     pending_contacts       : show pending contacts
