@@ -14,9 +14,11 @@ By default meshcore-cli interacts with companion radios (through BLE, Serial or 
 
 Also, most meshcore companions only have one interface compiled in at a time. So you can't connect via Serial to a node, which has been compiled as a BLE companion.
 
+Note: work on a v2 is underway, see [mccli2](https://github.com/fdlamotte/mccli2).
+
 ## Install
 
-Meshcore-cli depends on the [python meshcore](https://github.com/fdlamotte/meshcore_py) package. You can install both via `pip` or `pipx` using the command:
+Meshcore-cli depends on the [python meshcore](https://github.com/meshcore-dev/meshcore_py) package. You can install both via `pip` or `pipx` using the command:
 
 <pre>
 $ pipx install meshcore-cli
