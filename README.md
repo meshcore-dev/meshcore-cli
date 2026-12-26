@@ -158,6 +158,7 @@ Commands are given after arguments, they can be chained and some have shortcuts.
     wmt8                   : wait for a msg (reply) with a timeout     ]
     req_status &lt;name&gt;      : requests status from a node            rs
     req_neighbours &lt;name&gt;  : requests for neighbours in binary form rn
+    req_owner_info &lt;name&gt; : prints firmware, name and owner (login) roi
     trace &lt;path&gt;           : run a trace, path is comma separated
 </pre>
 
