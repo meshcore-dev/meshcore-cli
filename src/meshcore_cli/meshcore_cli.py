@@ -6180,7 +6180,7 @@ async def main(argv):
     except getopt.GetoptError:
         print("Unrecognized option, use -h to get more help")
         command_usage()
-        return
+        return 1
     for opt, arg in opts :
         match opt:
             case "-i" :
@@ -6239,12 +6239,12 @@ async def main(argv):
                 debug=True
             case "-h" :
                 usage()
-                return
+                return 0
             case "-T" :
                 timeout = parse_duration(arg)
             case "-v":
                 version()
-                return
+                return 0
             case "-f": # connect to first encountered device
                 first_device = True
             case "-q": # quiet (turns logger to ERROR only)
@@ -6278,7 +6278,7 @@ async def main(argv):
                 ports = serial.tools.list_ports.comports()
                 for port, desc, hwid in sorted(ports):
                     print(f" {port:<18} {desc} [{hwid}]")
-                return
+                return 0
             case "-S" :
                 choices = []
                 # start mDNS browsing now so it overlaps with the BLE scan
@@ -6302,7 +6302,7 @@ async def main(argv):
                     choices.append(({"type":"serial","port":port}, f"{port:<22} {desc}"))
                 if len(choices) == 0:
                     logger.error("No device found, exiting")
-                    return
+                    return 1
 
                 result = await radiolist_dialog(
                     title="MeshCore-cli device selector",
@@ -6312,7 +6312,7 @@ async def main(argv):
 
                 if result is None:
                     logger.info("No choice made, exiting")
-                    return
+                    return 1
 
                 if result["type"] == "ble":
                     device = result["device"]
@@ -6323,7 +6323,7 @@ async def main(argv):
                     port = result["port"]
                 else:
                     logger.error("Invalid choice")
-                    return
+                    return 1
 
     if (debug==True):
         logger.setLevel(logging.DEBUG)
@@ -6335,7 +6335,7 @@ async def main(argv):
         if serial_port is None:
             logger.error("Repeater mode (-r) requires serial port (-s)")
             command_usage()
-            return
+            return 1
 
         ser = await setup_repeater_serial(serial_port, baudrate)
 
@@ -6348,7 +6348,7 @@ async def main(argv):
 
         ser.close()
         logger.info(f"{ANSI_BGRAY}Disconnected from repeater.{ANSI_END}")
-        return
+        return 0
 
     mc = None
     if not hostname is None : # connect via tcp
@@ -6375,16 +6375,16 @@ async def main(argv):
                     port = srv['port']
                 else:
                     print(f"Could not find {hostname} with mDNS")
-                    return
+                    return 1
 
                 try:
                     mc = await MeshCore.create_tcp(host=hostname, port=port, debug=debug, only_error=json_output)
                 except Exception:
                     print("Could not connect via TCP")
-                    return
+                    return 1
             else:
                 print(f"Could not connect via TCP err:{err}")
-                return
+                return 1
     elif not serial_port is None : # connect via serial port
         mc = await MeshCore.create_serial(port=serial_port, baudrate=baudrate, debug=debug, only_error=json_output, dtr=serial_dtr, rts=serial_rts)
         if mc is None: # did not connect
@@ -6406,7 +6406,7 @@ async def main(argv):
                 print("BLE connection asked (default behaviour), but no BLE HW found")
                 print("Call meshcore-cli with -h for some more help (on commands)")
                 command_usage()
-                return
+                return 1
 
             found = False
             for d in devices:
@@ -6425,7 +6425,7 @@ async def main(argv):
 
             if not found :
                 logger.info(f"Couldn't find device {address}")
-                return
+                return 1
 
         try :
             mc = await MeshCore.create_ble(address=address, device=device, client=client, debug=debug, only_error=json_output, pin=pin)
@@ -6433,7 +6433,7 @@ async def main(argv):
             print("BLE connection asked (default behaviour), but no BLE HW found")
             print("Call meshcore-cli with -h for some more help (on commands)")
             command_usage()
-            return
+            return 1
         except ConnectionError :
             logger.info("Error while connecting, retrying once ...")
             if first_device :
@@ -6457,12 +6457,12 @@ async def main(argv):
                         break
                 if not found :
                     logger.info(f"Couldn't find device {address}")
-                    return
+                    return 1
             try :
                 mc = await MeshCore.create_ble(address=address, device=device, client=client, debug=debug, only_error=json_output, pin=pin)
             except ConnectionError :
                 logger.error("Can't connect to node, exiting")
-                return
+                return 1
 
         # Store device address in configuration
         if os.path.isdir(MCCLI_CONFIG_DIR) :
@@ -6473,7 +6473,7 @@ async def main(argv):
                     f.write(address)
 
     if mc is None:
-        return
+        return 1
 
     handle_message.mc = mc # connect meshcore to handle_message
     handle_advert.mc = mc
@@ -6492,7 +6492,7 @@ async def main(argv):
     res = await mc.commands.send_device_query()
     if res.type == EventType.ERROR :
         logger.error(f"Error while querying device: {res}")
-        return
+        return 1
 
     if os.path.isdir(MCCLI_CONFIG_DIR) :
         log_message.file = MCCLI_CONFIG_DIR + (mc.self_info["name"].replace("/","")) + ".msgs"
@@ -6526,19 +6526,24 @@ async def main(argv):
         res = await process_cmds(mc, args, json_output=json_output, sink=sys.stdout)
         if not res :
             logger.error(f"Problem while executing {args}")
+            return 1
 
     if len(args) == 0 or force_interactive :
         await interactive_loop(mc, json_output=json_output)
 
+    return 0
+
 def cli():
     try:
-        asyncio.run(main(sys.argv[1:]))
+        return asyncio.run(main(sys.argv[1:]))
     except KeyboardInterrupt:
         # This prevents the KeyboardInterrupt traceback from being shown
         print("\nExited cleanly")
+        return 130
     except Exception as e:
         print(f"Error: {e}")
         traceback.print_exc()
+        return 1
 
 if __name__ == '__main__':
-    cli()
+    sys.exit(cli())
