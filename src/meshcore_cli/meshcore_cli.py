@@ -2567,7 +2567,7 @@ async def get_channels (mc, anim=False) :
     if anim:
         print("Fetching channels ", end="", flush=True)
 
-    ch = 0;
+    ch = 0
     mc.channels = []
     while True:
         res = await mc.commands.get_channel(ch)
