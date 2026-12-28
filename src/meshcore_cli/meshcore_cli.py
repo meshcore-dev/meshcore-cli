@@ -2184,10 +2184,15 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             # this is the new correct password file, using pubkey
             password_file = MCCLI_CONFIG_DIR + contact["public_key"] + ".pass"
             if os.path.exists(password_file) :
+                try:
+                    os.chmod(password_file, 0o600) # it may have been left readable by others
+                except OSError:
+                    pass
                 with open(password_file, "r", encoding="utf-8") as f :
                     password=f.readline().strip()
 
-        if password == "":
+        typed = password == ""
+        if typed:
             try:
                 sink.flush()
                 sess = PromptSession(f"Password for {contact['adv_name']}: ", is_password=True)
@@ -2196,12 +2201,18 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
                 logger.info("Canceled")
                 return True
 
-            if password_file != "":
-                with open(password_file, "w", encoding="utf-8") as f :
-                    f.write(password)
+        logged_in = []
+        subscription = mc.subscribe(EventType.LOGIN_SUCCESS, logged_in.append)
+        try:
+            args = ["login", contact['public_key'], password]
+            await process_cmds(mc, args, json_output=json_output, sink=sink)
+        finally:
+            subscription.unsubscribe()
 
-        args = ["login", contact['public_key'], password]
-        await process_cmds(mc, args, json_output=json_output, sink=sink)
+        if typed and logged_in and password_file != "": # only keep a password that works
+            private = lambda path, flags: os.open(path, flags, 0o600)
+            with open(password_file, "w", encoding="utf-8", opener=private) as f :
+                f.write(password)
         return True
 
     if line.startswith("forget_password") or line.startswith("fp"):
