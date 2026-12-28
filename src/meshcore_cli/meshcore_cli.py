@@ -1737,7 +1737,9 @@ async def process_line(mc, line, contact=None, scope="*", prev_contact=None, pre
         dest = expand(dest)
         nc = await get_contact_from_arg(mc, dest)
         if nc is None:
-            if dest == "public" :
+            if is_ambiguous(mc, dest): # keep the current recipient
+                nc = contact
+            elif dest == "public" :
                 nc = {"adv_name" : "public", "type" : 0, "chan_nb" : 0}
                 if hasattr(mc, "channels"):
                     nc["adv_name"] = mc.channels[0]["channel_name"]
@@ -1856,7 +1858,7 @@ async def process_line(mc, line, contact=None, scope="*", prev_contact=None, pre
         elif contact["type"] == 2 or\
              contact["type"] == 3 or\
              contact["type"] == 4 : # repeater, room, sensor send cmd
-            await process_cmds(mc, ["cmd", contact["adv_name"], line], json_output=json_output, sink=sink, end=end)
+            await process_cmds(mc, ["cmd", contact["public_key"], line], json_output=json_output, sink=sink, end=end)
 
     sink.flush()
     return (contact, scope, last_ack)
@@ -1877,7 +1879,7 @@ async def process_slash_cmd(mc, line, scope, json_output=False, sink=sys.stdout,
                 last_ack = await msg_ack(mc, tct, line.split(" ", 1)[1])
             else:
                 sink.write("Can only send msg to chan, client or room\n")
-        else :
+        elif tct is not None or not is_ambiguous(mc, dest):
             ch = await get_channel_by_name(mc, dest)
             if len(args)>1 and not ch is None: # a channel, send message
                 await send_chan_msg(mc, ch["channel_idx"], line.split(" ", 1)[1])
@@ -1907,7 +1909,7 @@ async def process_slash_cmd(mc, line, scope, json_output=False, sink=sys.stdout,
                         await set_scope(mc, scope)
                         return ret
                     else :
-                        await process_cmds(mc, ["cmd", tct["adv_name"], cmdline], json_output=json_output, sink=sink)
+                        await process_cmds(mc, ["cmd", tct["public_key"], cmdline], json_output=json_output, sink=sink)
                         await set_scope(mc, scope)
                         return True
     await set_scope(mc, scope)
@@ -1956,12 +1958,12 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
         await set_scope (mc, dest_scope)
 
     if line.startswith(":") : # : will send a command to current recipient
-        args=["cmd", contact['adv_name'], line[1:]]
+        args=["cmd", contact['public_key'], line[1:]]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
         return True
 
     if line == "reset path" : # reset path for compat with terminal chat
-        args = ["reset_path", contact['adv_name']]
+        args = ["reset_path", contact['public_key']]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
         return True
 
@@ -2054,7 +2056,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             line.startswith("reset_advert_time") or\
             line.startswith("unsub_telemetry") or\
             line.startswith("logout") :
-        args = [line.split()[0], contact['adv_name']]
+        args = [line.split()[0], contact['public_key']]
         out_str = ""
         with io.StringIO() as strm:
             await process_cmds(mc, args, json_output=json_output, sink=strm, end="")
@@ -2064,7 +2066,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
 
     # special case for rp that can be chained from cmdline
     if line.startswith("rp ") or line.startswith("reset_path ") :
-        args = ["rp", contact['adv_name']]
+        args = ["rp", contact['public_key']]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
         secline = line.split(" ", 1)[1]
         await process_contact_chat_line(mc, contact, secline, inside=inside, json_output=json_output, sink=sink, end=end)
@@ -2089,7 +2091,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
          contact["type"] > 1 and\
             (line.startswith("get telemetry") or line.startswith("get status") or line.startswith("get acl")):
         cmds = line.split(" ")
-        args = [f"req_{cmds[1]}", contact['adv_name']]
+        args = [f"req_{cmds[1]}", contact['public_key']]
         if len(cmds) > 2 :
             args = args + cmds[2:]
         if line.startswith("get mma ") and len(args) < 4:
@@ -2113,6 +2115,8 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
                 perm = int(perm_string,16)
             ct= await get_contact_from_arg(mc, name)
             if ct is None:
+                if is_ambiguous(mc, name):
+                    return True
                 if name == "self" or mc.self_info["public_key"].startswith(name):
                     key = mc.self_info["public_key"]
                 else:
@@ -2120,7 +2124,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             else:
                 key=ct["public_key"]
             newline=f"setperm {key} {perm}"
-            await process_cmds(mc, ["cmd", contact["adv_name"], newline], json_output=json_output, sink=sink)
+            await process_cmds(mc, ["cmd", contact["public_key"], newline], json_output=json_output, sink=sink)
         except IndexError:
             sink.write("Wrong number of parameters")
             sink.flush()
@@ -2147,7 +2151,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
 
         if cmds[0] == "timer": # timer on this contact (a user-given -c still overrides)
             args = shlex.split(line, posix=True)
-            await process_cmds(mc, args[:1] + ["-c" + contact["adv_name"]] + args[1:], json_output=json_output, sink=sink)
+            await process_cmds(mc, args[:1] + ["-c" + contact["public_key"]] + args[1:], json_output=json_output, sink=sink)
             return True
 
         if "%" in cmds[0]:
@@ -2163,13 +2167,13 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
             text = cmds[1]
             if cmds[0] == "msg":
                 text = strip_outer_quotes(text)
-            args = [cmds[0], contact['adv_name'], text]
+            args = [cmds[0], contact['public_key'], text]
             await process_cmds(mc, args, json_output=json_output, sink=sink)
             return True
 
         cmds = line.split(" ")
         if cmds[0] == "sub_telemetry":
-            args = [cmds[0], contact['adv_name'], cmds[1], cmds[2]]
+            args = [cmds[0], contact['public_key'], cmds[1], cmds[2]]
             await process_cmds(mc, args, json_output=json_output, sink=sink)
             return True
 
@@ -2196,7 +2200,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
                 with open(password_file, "w", encoding="utf-8") as f :
                     f.write(password)
 
-        args = ["login", contact['adv_name'], password]
+        args = ["login", contact['public_key'], password]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
         return True
 
@@ -2216,7 +2220,7 @@ async def process_contact_chat_line(mc, contact, line, inside=False, json_output
         cmds = line.split(" ")
         if len(cmds) < 3 :
             cmds.append("0")
-        args = [cmds[0], contact['adv_name'], cmds[1], cmds[2]]
+        args = [cmds[0], contact['public_key'], cmds[1], cmds[2]]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
         return True
 
@@ -2315,7 +2319,7 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
                     pass
 
                 elif line == "remove_contact":
-                    args = [line, contact['adv_name']]
+                    args = [line, contact['public_key']]
                     await process_cmds(mc, args, json_output=json_output, sink=strm, end="")
 
                 elif line.startswith("send") or line.startswith("\"") :
@@ -2326,7 +2330,7 @@ async def apply_command_to_contacts(mc, contact_filter, line, json_output=False,
                 elif contact["type"] == 2 or\
                      contact["type"] == 3 or\
                      contact["type"] == 4 : # repeater, room, sensor send cmd
-                    await process_cmds(mc, ["cmd", contact["adv_name"], line], json_output=json_output, sink=strm, end="")
+                    await process_cmds(mc, ["cmd", contact["public_key"], line], json_output=json_output, sink=strm, end="")
                     # wait for a reply from cmd
                     await mc.wait_for_event(EventType.MESSAGES_WAITING, timeout=7)
 
@@ -2680,21 +2684,45 @@ async def print_disc_trace_to (mc, contact, json_output=False, sink=sys.stdout, 
     await process_cmds(mc, ["trace", trace], json_output=json_output, sink=sink, end=end)
 
 
-async def get_contact_from_arg(mc, arg):
-    arg = expand(arg)
-    contact = None
-    await mc.ensure_contacts()
-
-    # first try with key prefix
+def contact_matches(mc, arg):
+    """ contacts arg can designate, more than one means it is ambiguous """
+    by_key = None
     try: # try only if its a valid hex
         int(arg ,16)
-        contact = mc.get_contact_by_key_prefix(arg)
+        by_key = mc.get_contact_by_key_prefix(arg)
     except ValueError:
         pass
-    if contact is None: # try by name
-        contact = mc.get_contact_by_name(arg)
+    # 12 chars is what lists show, long enough to be taken as a key
+    if by_key is not None and len(arg) >= 12:
+        return [by_key]
 
-    return contact
+    matches = []
+    named = mc.get_contact_by_name(arg)
+    if named is not None: # it returns the first one only, look for namesakes
+        matches = [named] + [c for c in mc.contacts.values()
+                             if c is not named and c.get("adv_name", "").lower() == arg.lower()]
+    if by_key is not None:
+        if not matches:
+            return [by_key]
+        # a name that is also someone else's key prefix
+        matches += [c for c in mc.contacts.values()
+                    if c["public_key"].startswith(arg.lower()) and c not in matches]
+    return matches
+
+def is_ambiguous(mc, arg):
+    return len(contact_matches(mc, expand(arg))) > 1
+
+async def get_contact_from_arg(mc, arg):
+    arg = expand(arg)
+    await mc.ensure_contacts()
+
+    matches = contact_matches(mc, arg)
+    if len(matches) > 1:
+        found = ", ".join(f"{c['adv_name']!r} [{c['public_key'][:12]}]" for c in matches)
+        logger.error(f"'{arg}' matches several contacts, use the key instead : {found}")
+        return None
+
+    return matches[0] if matches else None
 
 async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
     """ process next command
@@ -4559,6 +4587,8 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
             case "advert_path" | "ap":
                 argnum = 1
                 contact = await get_contact_from_arg(mc, cmds[1])
+                if contact is None and is_ambiguous(mc, cmds[1]):
+                    return (raw[argnum+1:], output_str)
                 if contact is None: # search in pending contacts
                     for c in mc.pending_contacts.items():
                         if c[1]['adv_name'] == cmds[1] or \
@@ -5062,7 +5092,9 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         else:
                             t_contact = await get_contact_from_arg(mc, c)
                             if t_contact is None:
-                                if c == "public":
+                                if is_ambiguous(mc, c):
+                                    valid = False
+                                elif c == "public":
                                     t_contact = {"adv_name" : "public", "type" : 0, "chan_nb" : 0}
                                     if hasattr(mc, "channels"):
                                         t_contact["adv_name"] = mc.channels[0]["channel_name"]
