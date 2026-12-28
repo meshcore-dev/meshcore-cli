@@ -2956,6 +2956,8 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         lat = float(cmds[2])
                         res = await mc.commands.set_coords(lat, lon)
                         logger.debug(res)
+                        if res.type != EventType.ERROR:
+                            mc.self_info.update(adv_lat=lat, adv_lon=lon)
                         if res.type == EventType.ERROR:
                             output_str += f"Error: {res}{end}"
                         elif json_output :
@@ -2970,6 +2972,8 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         lon = float(cmds[2])
                         res = await mc.commands.set_coords(lat, lon)
                         logger.debug(res)
+                        if res.type != EventType.ERROR:
+                            mc.self_info.update(adv_lat=lat, adv_lon=lon)
                         if res.type == EventType.ERROR:
                             output_str += f"Error: {res}{end}"
                         elif json_output :
@@ -2978,10 +2982,11 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                             output_str += f"ok{end}"
                     case "coords":
                         params=cmds[2].split(",")
-                        res = await mc.commands.set_coords(\
-                                float(params[0]),\
-                                float(params[1]))
+                        lat, lon = float(params[0]), float(params[1])
+                        res = await mc.commands.set_coords(lat, lon)
                         logger.debug(res)
+                        if res.type != EventType.ERROR:
+                            mc.self_info.update(adv_lat=lat, adv_lon=lon)
                         if res.type == EventType.ERROR:
                             output_str += f"Error: {res}{end}"
                         elif json_output :
