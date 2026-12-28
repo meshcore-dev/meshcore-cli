@@ -573,7 +573,7 @@ async def process_event_message(mc, ev, json_output, end="\n"):
 
         elif ('type' in data and data['type'] == "CHAN") :
             path_str = f"{ANSI_YELLOW}({path_str}){ANSI_END}"
-            if hasattr(mc, "channels"):
+            if data['channel_idx'] < len(getattr(mc, "channels", [])):
                 ch_name = mc.channels[data['channel_idx']]['channel_name']
                 disp = f"{ANSI_GREEN}{ch_name} {path_str}"
                 process_event_message.last_node = {"adv_name" : ch_name, "type" : 0, "chan_nb" : data['channel_idx']}
@@ -594,7 +594,7 @@ async def process_event_message(mc, ev, json_output, end="\n"):
         elif ('type' in data and data['type'] == "DATA") :
             if process_event_message.display_channel_data:
                 path_str = f"{ANSI_YELLOW}({path_str}){ANSI_END}"
-                if hasattr(mc, "channels"):
+                if data["channel_idx"] < len(getattr(mc, "channels", [])):
                     ch_name = mc.channels[data['channel_idx']]['channel_name']
                     disp = f"{ANSI_GREEN}{ch_name} {path_str}"
                     process_event_message.last_node = {"adv_name" : ch_name, "type" : 0, "chan_nb" : data['channel_idx']}
@@ -783,7 +783,7 @@ async def log_message(mc, msg):
                 msg["name"] = ct["adv_name"]
                 msg["sender"] = ct["adv_name"]
         elif msg["type"] == "CHAN" :
-            if hasattr(mc, 'channels') :
+            if msg['channel_idx'] < len(getattr(mc, 'channels', [])) :
                 msg["sender"] = mc.channels[msg['channel_idx']]["channel_name"]
             else:
                 msg["sender"] = f"channel {msg['channel_idx']}"
@@ -2572,10 +2572,22 @@ async def get_channels (mc, anim=False) :
 
     ch = 0
     mc.channels = []
+    failures = 0
     while True:
         res = await mc.commands.get_channel(ch)
-        if res.type == EventType.ERROR:
-            break
+        if res.type == EventType.ERROR or res.payload.get("channel_idx") != ch:
+            # "not found" (or unsupported) is the end of the list, anything else
+            # is a stray error or reply meant for another command: ask again
+            if res.type == EventType.ERROR and res.payload.get("error_code") in (1, 2):
+                break
+            failures += 1
+            # no answer at all means the link is gone, don't retry that
+            if failures > 5 or res.payload.get("reason") == "no_event_received":
+                logger.warning(f"Channel list is incomplete, stopped at {ch}")
+                break
+            await asyncio.sleep(0.2)
+            continue
+        failures = 0
         info = res.payload
         info["channel_secret"] = info["channel_secret"].hex()
         mc.channels.append(info)
