@@ -350,6 +350,42 @@ def split_pipeline(pipeline):
     lines.append("".join(buf).strip())
     return lines
 
+# C0 and C1 control characters, except tab and newline
+CONTROL_CHARS = dict.fromkeys(c for c in [*range(0x20), *range(0x80, 0xa0)] if c not in (9, 10))
+# fields shown on one line lose those two as well
+LINE_CHARS = dict.fromkeys((9, 10))
+SINGLE_LINE_KEYS = {"adv_name", "channel_name", "chan_name", "name", "owner",
+                    "firmware_version", "scope", "scope_name", "model", "ver", "fw_build"}
+
+def strip_controls(value, single_line=False):
+    """ removes control characters from received text, so it can't drive the terminal """
+    if isinstance(value, str):
+        value = value.translate(CONTROL_CHARS)
+        return value.translate(LINE_CHARS) if single_line else value
+    if isinstance(value, dict):
+        return {k: strip_controls(v, single_line or k in SINGLE_LINE_KEYS)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_controls(v, single_line) for v in value]
+    return value
+
+def indent_lines(text):
+    """ keeps the next lines of a message from looking like new messages """
+    return text.replace("\n", "\n    ")
+
+def strip_received_controls(mc):
+    """ cleans every event before it reaches any subscriber """
+    # what was received while connecting is already stored
+    mc._self_info = strip_controls(mc._self_info)
+    mc._contacts = strip_controls(mc._contacts)
+    mc._pending_contacts = strip_controls(mc._pending_contacts)
+
+    dispatch = mc.dispatcher.dispatch
+    async def clean_dispatch(event):
+        event.payload = strip_controls(event.payload)
+        await dispatch(event)
+    mc.dispatcher.dispatch = clean_dispatch
+
 def escape_ansi(line):
     ansi_escape = re.compile(r'(?:\x1B[@-_]|[\x80-\x9F])[0-?]*[ -/]*[@-~]')
     return ansi_escape.sub('', line)
@@ -434,7 +470,7 @@ async def flush_unread(mc, json_output=False):
     for n in os.listdir(d) if os.path.isdir(d) else []:
         if n.endswith(".jsonl") and not hidden(n[:-6]):
             with open(d + n) as f:
-                msgs += [json.loads(l) for l in f]
+                msgs += [strip_controls(json.loads(l)) for l in f]
             os.remove(d + n)
             counts.pop(n[:-6], None)
     msgs.sort(key=lambda m: m.get("sender_timestamp", 0))
@@ -564,7 +600,7 @@ async def process_event_message(mc, ev, json_output, end="\n"):
                 disp = disp + f"{ANSI_LIGHT_GRAY}"
             else:
                 disp = disp + f"{ANSI_END}"
-            disp = disp + f": {data['text']}"
+            disp = disp + f": {indent_lines(data['text'])}"
 
             if not process_event_message.color:
                 disp = escape_ansi(disp)
@@ -584,7 +620,7 @@ async def process_event_message(mc, ev, json_output, end="\n"):
                 disp = f"{ANSI_GREEN}ch{data['channel_idx']} {path_str}"
                 process_event_message.last_node = {"adv_name" : f"ch{data['channel_idx']}", "type" : 0, "chan_nb" : data['channel_idx']}
             disp = disp + f"{ANSI_END}"
-            disp = disp + f": {data['text']}"
+            disp = disp + f": {indent_lines(data['text'])}"
 
             if not process_event_message.color:
                 disp = escape_ansi(disp)
@@ -4007,7 +4043,7 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
                     timeout = 0 if not "timeout" in contact else contact["timeout"]
-                    res = await mc.commands.req_regions_sync(contact, timeout)
+                    res = strip_controls(await mc.commands.req_regions_sync(contact, timeout), True)
                     if res is None :
                         if json_output :
                             output_str += json.dumps({"error" : "Getting data"})+end
@@ -4030,7 +4066,7 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
                     timeout = 0 if not "timeout" in contact else contact["timeout"]
-                    res = await mc.commands.req_owner_sync(contact, timeout)
+                    res = strip_controls(await mc.commands.req_owner_sync(contact, timeout))
                     if res is None :
                         if json_output :
                             output_str += json.dumps({"error" : "Getting data"})+end
@@ -4055,7 +4091,7 @@ async def next_cmd(mc, raw, json_output=False, sink=sys.stdout, end="\n"):
                         output_str += f"Unknown contact {cmds[1]}{end}"
                 else:
                     timeout = 0 if not "timeout" in contact else contact["timeout"]
-                    res = await mc.commands.req_owner_info_sync(contact, timeout)
+                    res = strip_controls(await mc.commands.req_owner_info_sync(contact, timeout))
                     if res is None :
                         if json_output :
                             output_str += json.dumps({"error" : "Getting data"})+end
@@ -6028,7 +6064,7 @@ async def process_repeater_line(ser, cmd, echo=False, repeater_name=None) :
 
     # Read response
     result = True
-    response = ser.read(ser.in_waiting or 4096).decode(errors='ignore')
+    response = strip_controls(ser.read(ser.in_waiting or 4096).decode(errors='ignore'))
     if response:
         # Clean up echo and format response
         lines = response.rstrip().split('\n')
@@ -6090,7 +6126,7 @@ async def get_repeater_name(ser):
     device_name = "Repeater"
     line = ser.readline().decode(errors="ignore").rstrip()
     if (line.startswith("  -> > ")):
-        device_name = line[7:]
+        device_name = strip_controls(line[7:])
 
     return device_name
 
@@ -6109,7 +6145,7 @@ async def get_repeater_version(ser):
     device_version = "unknown"
     line = ser.readline().decode(errors="ignore").rstrip()
     if (line.startswith("  -> ")):
-        device_version = line[6:]
+        device_version = strip_controls(line[6:])
 
     return device_version
 
@@ -6351,7 +6387,7 @@ async def main(argv):
                             print(" No ble device found")
                         for d in devices :
                             if not d.name is None and d.name.startswith("MeshCore-"):
-                                print(f" {d.address}  {d.name}")
+                                print(f" {d.address}  {strip_controls(d.name, True)}")
                     except (BleakError, BleakDBusError):
                         print(" No BLE HW")
                     print("")
@@ -6361,7 +6397,7 @@ async def main(argv):
                     if len(services) == 0:
                         print(" No mDNS device found")
                     for s in services:
-                        print(f" {s['addresses'][0] + ':' + str(s['port']):<22} {s['name']}")
+                        print(f" {s['addresses'][0] + ':' + str(s['port']):<22} {strip_controls(s['name'], True)}")
                     print("")
                 print("Serial ports:")
                 ports = serial.tools.list_ports.comports()
@@ -6379,13 +6415,13 @@ async def main(argv):
                         devices = await BleakScanner.discover(timeout=timeout)
                         for d in devices:
                             if not d.name is None and d.name.startswith("MeshCore-"):
-                                choices.append(({"type":"ble","device":d}, f"{d.address:<22} {d.name}"))
+                                choices.append(({"type":"ble","device":d}, f"{d.address:<22} {strip_controls(d.name, True)}"))
                     except (BleakError, BleakDBusError):
                         logger.info("No BLE Device")
                 if mdns_task is not None:
                     services = await mdns_task
                     for s in services:
-                        choices.append(({"type":"tcp","address":s['addresses'][0],"port":s['port']}, f"{s['addresses'][0] + ':' + str(s['port']):<22} {s['name']}"))
+                        choices.append(({"type":"tcp","address":s['addresses'][0],"port":s['port']}, f"{s['addresses'][0] + ':' + str(s['port']):<22} {strip_controls(s['name'], True)}"))
                 ports = serial.tools.list_ports.comports()
                 for port, desc, hwid in sorted(ports):
                     choices.append(({"type":"serial","port":port}, f"{port:<22} {desc}"))
@@ -6503,12 +6539,12 @@ async def main(argv):
                         (address is None or address in d.name) :
                     address=d.address
                     device=d
-                    logger.info(f"Found device {d.name} {d.address}")
+                    logger.info(f"Found device {strip_controls(d.name, True)} {d.address}")
                     found = True
                     break
                 elif d.address == address : # on a mac, address is an uuid
                     device = d
-                    logger.info(f"Found device {d.name} {d.address}")
+                    logger.info(f"Found device {strip_controls(d.name, True)} {d.address}")
                     found = True
                     break
 
@@ -6536,12 +6572,12 @@ async def main(argv):
                             (address is None or address in d.name) :
                         address=d.address
                         device=d
-                        logger.info(f"Found device {d.name} {d.address}")
+                        logger.info(f"Found device {strip_controls(d.name, True)} {d.address}")
                         found = True
                         break
                     elif d.address == address : # on a mac, address is an uuid
                         device = d
-                        logger.info(f"Found device {d.name} {d.address}")
+                        logger.info(f"Found device {strip_controls(d.name, True)} {d.address}")
                         found = True
                         break
                 if not found :
@@ -6563,6 +6599,8 @@ async def main(argv):
 
     if mc is None:
         return 1
+
+    strip_received_controls(mc)
 
     handle_message.mc = mc # connect meshcore to handle_message
     handle_advert.mc = mc
