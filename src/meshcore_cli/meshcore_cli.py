@@ -1828,7 +1828,8 @@ async def process_line(mc, line, contact=None, scope="*", prev_contact=None, pre
         last_ack = await process_slash_cmd(mc, line, scope, json_output=json_output, sink=sink, end=end)
 
     # commands that take one parameter (don't need quotes)
-    elif line.startswith("public ") :
+    # in a chat this is message text, use /public there
+    elif contact is None and line.startswith("public ") :
         cmds = line.split(" ", 1)
         args = [cmds[0], cmds[1]]
         await process_cmds(mc, args, json_output=json_output, sink=sink)
@@ -1919,6 +1920,8 @@ async def process_slash_cmd(mc, line, scope, json_output=False, sink=sys.stdout,
             ch = await get_channel_by_name(mc, dest)
             if len(args)>1 and not ch is None: # a channel, send message
                 await send_chan_msg(mc, ch["channel_idx"], line.split(" ", 1)[1])
+            elif len(args)>1 and dest == "public": # takes the whole line, as at root
+                await process_cmds(mc, ["public", line.split(" ", 1)[1]], json_output=json_output, sink=sink)
             else :
                 try :
                     await process_cmds(mc, shlex.split(line[1:], posix=True), json_output=json_output, sink=sink)
